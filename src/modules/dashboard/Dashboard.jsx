@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from "@/supabaseClient";
 
 // Importação dos Modais para as Ações Rápidas
@@ -16,10 +16,14 @@ const StockIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColo
 // --- Ícones Secundários ---
 const TrendingUpIcon = () => <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path></svg>;
 const TrendingDownIcon = () => <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M13 17h8m0 0v-8m0 8l-8-8-4 4-6-6"></path></svg>;
-const SearchIcon = () => <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
+const RefreshIcon = ({ spinning }) => (
+  <svg className={`w-4 h-4 ${spinning ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+  </svg>
+);
 
-const MiniChartDecoration = ({ color }) => (
-  <div className={`absolute bottom-0 right-4 flex items-end gap-1 opacity-20 pointer-events-none text-${color}`}>
+const MiniChartDecoration = () => (
+  <div className="absolute bottom-0 right-4 flex items-end gap-1 opacity-15 pointer-events-none text-slate-400">
     <div className="w-2.5 h-4 bg-current rounded-t-[2px]"></div>
     <div className="w-2.5 h-7 bg-current rounded-t-[2px]"></div>
     <div className="w-2.5 h-12 bg-current rounded-t-[2px]"></div>
@@ -28,58 +32,72 @@ const MiniChartDecoration = ({ color }) => (
   </div>
 );
 
+const calcularVariacaoPct = (atual, anterior) => {
+  const numAtual = Number(atual || 0);
+  const numAnterior = Number(anterior || 0);
+  if (numAnterior === 0) return null;
+  return ((numAtual - numAnterior) / Math.abs(numAnterior)) * 100;
+};
+
+const formatarVariacao = (pct) => {
+  if (pct === null || Number.isNaN(pct)) return 'Mês atual';
+  const sinal = pct > 0 ? '+' : '';
+  return `${sinal}${pct.toFixed(0)}% vs. mês ant.`;
+};
+
 export default function Dashboard({ setActiveTab }) {
-  const [userName, setUserName] = useState('Usuário');
+  const [userName, setUserName] = useState('Elias Bruno');
   const [isLoading, setIsLoading] = useState(true);
-  
-  // Estados dos Modais de Ações Rápidas
+
   const [isModalVendaOpen, setIsModalVendaOpen] = useState(false);
   const [isModalPagamentoOpen, setIsModalPagamentoOpen] = useState(false);
   const [isModalOSOpen, setIsModalOSOpen] = useState(false);
 
   const [kpis, setKpis] = useState({
     vendasMes: 0,
+    vendasMesAnterior: null,
     osPendentes: 0,
     saldoMensal: 0,
+    saldoMesAnterior: null,
     alertasEstoque: 0
   });
 
   const [ultimasVendas, setUltimasVendas] = useState([]);
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = useCallback(async () => {
     setIsLoading(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user && user.email) setUserName(user.email.split('@')[0]);
-
-    const hoje = new Date();
-    const primeiroDiaMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString();
-
     try {
-      // 1. DADOS CALCULADOS PELO SUPABASE VIA RPC (Performance Ouro)
-      const { data: summary, error: summaryError } = await supabase.rpc('get_dashboard_summary', { 
-        mes_inicio: primeiroDiaMes 
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user?.user_metadata?.full_name) {
+        setUserName(user.user_metadata.full_name);
+      } else if (user?.email) {
+        setUserName(user.email.split('@')[0]);
+      }
+
+      const hoje = new Date();
+      const primeiroDiaMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString();
+
+      const { data: summary, error: summaryError } = await supabase.rpc('get_dashboard_summary', {
+        mes_inicio: primeiroDiaMes
       });
 
       if (summaryError) {
         console.error("Erro ao buscar resumo na RPC:", summaryError);
       }
 
-      // 2. CONTAGEM EXATA DE O.S PENDENTES
-      const { count: osCount } = await supabase.from('producao')
+      const { count: osCount } = await supabase
+        .from('producao')
         .select('*', { count: 'exact', head: true })
         .in('status', ['Pendente', 'Em Andamento']);
 
-      // 3. VENDAS RECENTES (Para a tabela inferior)
-      const { data: ultimosPedidos } = await supabase.from('vendas')
+      const { data: ultimosPedidos } = await supabase
+        .from('vendas')
         .select('id, servico, valor_total, status, created_at, clientes(nome_razao)')
         .order('created_at', { ascending: false })
         .limit(5);
-        
-      const { data: ultimasTransacoes } = await supabase.from('transacoes')
+
+      const { data: ultimasTransacoes } = await supabase
+        .from('transacoes')
         .select('id, cliente, descricao, valor, status, created_at')
         .eq('tipo', 'receita')
         .is('venda_id', null)
@@ -88,6 +106,7 @@ export default function Dashboard({ setActiveTab }) {
 
       const listaPedidos = (ultimosPedidos || []).map(v => ({
         id: `pedido-${v.id}`,
+        origem: 'Pedido',
         cliente: v.clientes?.nome_razao || 'Sem Nome',
         servico: v.servico || 'Pedido de Venda',
         valor_total: v.valor_total,
@@ -97,6 +116,7 @@ export default function Dashboard({ setActiveTab }) {
 
       const listaPdv = (ultimasTransacoes || []).map(t => ({
         id: `pdv-${t.id}`,
+        origem: 'PDV',
         cliente: t.cliente || 'Cliente Balcão',
         servico: t.descricao || 'Caixa Rápido',
         valor_total: t.valor,
@@ -104,54 +124,82 @@ export default function Dashboard({ setActiveTab }) {
         data: new Date(t.created_at)
       }));
 
-      // Junta as duas listas, ordena pela data mais recente e pega as 5 primeiras
-      const mesclado = [...listaPedidos, ...listaPdv].sort((a, b) => b.data - a.data).slice(0, 5);
+      const mesclado = [...listaPedidos, ...listaPdv]
+        .sort((a, b) => b.data - a.data)
+        .slice(0, 5);
+
       setUltimasVendas(mesclado);
 
-      // 4. ATUALIZA O ESTADO DOS KPIs
-      setKpis({ 
-        vendasMes: summary?.faturamento_total || 0, 
-        osPendentes: osCount || 0, 
-        saldoMensal: summary?.saldo_liquido || 0, 
-        alertasEstoque: summary?.alertas_estoque || 0 
+      setKpis({
+        vendasMes: summary?.faturamento_total || 0,
+        vendasMesAnterior: summary?.faturamento_mes_anterior ?? null,
+        osPendentes: osCount || 0,
+        saldoMensal: summary?.saldo_liquido || 0,
+        saldoMesAnterior: summary?.saldo_mes_anterior ?? null,
+        alertasEstoque: summary?.alertas_estoque || 0
       });
-
     } catch (error) {
       console.error("Erro ao carregar Dashboard:", error);
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
-  };
+  }, []);
 
-  const formatarMoeda = (valor) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valor || 0);
+  useEffect(() => {
+    fetchDashboardData();
+  }, [fetchDashboardData]);
+
+  const formatarMoeda = (valor) =>
+    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valor || 0);
 
   const getStatusColor = (status) => {
     switch (status) {
-      case 'Orçamento': return 'bg-slate-100 text-slate-600';
-      case 'Aguardando Aprovação': return 'bg-amber-100 text-amber-700';
-      case 'Em Produção': return 'bg-blue-100 text-blue-700';
-      case 'Pronto': return 'bg-indigo-100 text-indigo-700';
-      case 'Entregue': 
-      case 'Concluído': return 'bg-green-100 text-green-700';
-      case 'Pendente': return 'bg-yellow-100 text-yellow-700';
-      default: return 'bg-slate-100 text-slate-800';
+      case 'Orçamento':
+        return 'bg-slate-100 text-slate-600';
+      case 'Aguardando Aprovação':
+        return 'bg-amber-100 text-amber-700';
+      case 'Em Andamento':
+      case 'Em Produção':
+        return 'bg-blue-100 text-blue-700';
+      case 'Pronto':
+        return 'bg-indigo-100 text-indigo-700';
+      case 'Entregue':
+      case 'Concluído':
+        return 'bg-green-100 text-green-700';
+      case 'Pendente':
+        return 'bg-yellow-100 text-yellow-700';
+      default:
+        return 'bg-slate-100 text-slate-800';
     }
   };
 
+  const pctVendas = calcularVariacaoPct(kpis.vendasMes, kpis.vendasMesAnterior);
+  const pctSaldo = calcularVariacaoPct(kpis.saldoMensal, kpis.saldoMesAnterior);
+
   return (
     <div className="space-y-6 animate-fade-in pb-20 w-full">
-      
-      {/* CABEÇALHO SIMPLIFICADO */}
-      <div className="mb-2">
+
+      {/* CABEÇALHO */}
+      <div className="flex items-center justify-between gap-4 mb-2">
         <p className="text-slate-500 font-medium text-lg">
           Bem-vindo de volta, <span className="font-bold text-[#0F4C81]">{userName}</span>
         </p>
+        <button
+          type="button"
+          onClick={fetchDashboardData}
+          disabled={isLoading}
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 transition-colors"
+        >
+          <RefreshIcon spinning={isLoading} />
+          Atualizar
+        </button>
       </div>
 
-      {/* GRID DE CARDS PRINCIPAIS ENFILEIRADOS */}
+      {/* GRID DE CARDS PRINCIPAIS */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-        
-        {/* Card 1: Vendas */}
-        <div 
+
+        {/* Card 1: Faturamento */}
+        <div
           onClick={() => setActiveTab('vendas')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
@@ -161,22 +209,26 @@ export default function Dashboard({ setActiveTab }) {
             </div>
             <span className="text-slate-700 font-semibold text-[15px]">Faturamento</span>
           </div>
-          
+
           <div className="text-2xl font-bold text-slate-800 mb-5 relative z-10">
             {isLoading ? '...' : formatarMoeda(kpis.vendasMes)}
           </div>
-          
+
           <div className="flex items-center gap-2 relative z-10">
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-green-100/80 text-green-700 font-bold text-[10px] border border-green-200/50">
-              <TrendingUpIcon /> +12%
+            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+              pctVendas === null || pctVendas >= 0
+                ? 'bg-green-100/80 text-green-700 border-green-200/50'
+                : 'bg-red-100/80 text-red-700 border-red-200/50'
+            }`}>
+              {pctVendas !== null && pctVendas < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
+              {formatarVariacao(pctVendas)}
             </span>
-            <span className="text-slate-400 text-[11px] font-medium">vs. último mês</span>
           </div>
-          <MiniChartDecoration color="slate-400" />
+          <MiniChartDecoration />
         </div>
 
         {/* Card 2: Produção */}
-        <div 
+        <div
           onClick={() => setActiveTab('producao')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
@@ -186,22 +238,19 @@ export default function Dashboard({ setActiveTab }) {
             </div>
             <span className="text-slate-700 font-semibold text-[15px]">O.S em Produção</span>
           </div>
-          
+
           <div className="text-2xl font-bold text-slate-800 mb-5 relative z-10">
             {isLoading ? '...' : kpis.osPendentes}
           </div>
-          
+
           <div className="flex items-center gap-2 relative z-10">
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-green-100/80 text-green-700 font-bold text-[10px] border border-green-200/50">
-              <TrendingUpIcon /> +5%
-            </span>
-            <span className="text-slate-400 text-[11px] font-medium">vs. último mês</span>
+            <span className="text-slate-400 text-[11px] font-medium">Pendentes e em andamento</span>
           </div>
-          <MiniChartDecoration color="slate-400" />
+          <MiniChartDecoration />
         </div>
 
         {/* Card 3: Financeiro */}
-        <div 
+        <div
           onClick={() => setActiveTab('financeiro')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
@@ -211,22 +260,26 @@ export default function Dashboard({ setActiveTab }) {
             </div>
             <span className="text-slate-700 font-semibold text-[15px]">Saldo Líquido Real</span>
           </div>
-          
+
           <div className={`text-2xl font-bold mb-5 relative z-10 ${kpis.saldoMensal >= 0 ? 'text-slate-800' : 'text-[#E74C3C]'}`}>
             {isLoading ? '...' : formatarMoeda(kpis.saldoMensal)}
           </div>
-          
+
           <div className="flex items-center gap-2 relative z-10">
-            <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-green-100/80 text-green-700 font-bold text-[10px] border border-green-200/50">
-              <TrendingUpIcon /> +8%
+            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+              pctSaldo === null || pctSaldo >= 0
+                ? 'bg-green-100/80 text-green-700 border-green-200/50'
+                : 'bg-red-100/80 text-red-700 border-red-200/50'
+            }`}>
+              {pctSaldo !== null && pctSaldo < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
+              {formatarVariacao(pctSaldo)}
             </span>
-            <span className="text-slate-400 text-[11px] font-medium">vs. último mês</span>
           </div>
-          <MiniChartDecoration color="slate-400" />
+          <MiniChartDecoration />
         </div>
 
         {/* Card 4: Estoque */}
-        <div 
+        <div
           onClick={() => setActiveTab('estoque')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
@@ -236,26 +289,30 @@ export default function Dashboard({ setActiveTab }) {
             </div>
             <span className="text-slate-700 font-semibold text-[15px]">Estoque Alerta</span>
           </div>
-          
+
           <div className="text-2xl font-bold text-slate-800 mb-5 relative z-10">
             {isLoading ? '...' : kpis.alertasEstoque}
           </div>
-          
+
           <div className="flex items-center gap-2 relative z-10">
-            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${kpis.alertasEstoque > 0 ? 'bg-red-100/80 text-red-700 border-red-200/50' : 'bg-green-100/80 text-green-700 border-green-200/50'}`}>
-              {kpis.alertasEstoque > 0 ? <TrendingDownIcon /> : <TrendingUpIcon />} 
-              {kpis.alertasEstoque > 0 ? '-2% Saúde' : 'Tudo Ok'}
+            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+              kpis.alertasEstoque > 0
+                ? 'bg-red-100/80 text-red-700 border-red-200/50'
+                : 'bg-green-100/80 text-green-700 border-green-200/50'
+            }`}>
+              {kpis.alertasEstoque > 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
+              {kpis.alertasEstoque > 0 ? 'Atenção' : 'Tudo Ok'}
             </span>
             <span className="text-slate-400 text-[11px] font-medium">Itens abaixo do mínimo</span>
           </div>
-          <MiniChartDecoration color="slate-400" />
+          <MiniChartDecoration />
         </div>
 
       </div>
 
       {/* ÁREA INFERIOR */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
-        
+
         {/* Tabela */}
         <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
           <div className="flex justify-between items-center mb-5">
@@ -264,7 +321,7 @@ export default function Dashboard({ setActiveTab }) {
               Ver todas
             </button>
           </div>
-          
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-slate-600">
               <thead>
@@ -284,9 +341,10 @@ export default function Dashboard({ setActiveTab }) {
                   ultimasVendas.map((v) => (
                     <tr key={v.id} className="hover:bg-slate-50/50 transition-colors">
                       <td className="py-3.5 font-bold text-slate-800 pr-4 text-[13px]">
-                        {v.cliente}
+                        <div>{v.cliente}</div>
+                        <div className="text-[10px] font-semibold text-slate-400">{v.origem}</div>
                       </td>
-                      <td className="py-3.5 text-slate-500 truncate max-w-[130px] pr-4 text-[13px]">
+                      <td className="py-3.5 text-slate-500 truncate max-w-[160px] pr-4 text-[13px]">
                         {v.servico}
                       </td>
                       <td className="py-3.5 text-right font-bold text-slate-800 pr-4 text-[13px]">
@@ -308,11 +366,11 @@ export default function Dashboard({ setActiveTab }) {
         {/* Atalhos com abertura de Modal */}
         <div className="bg-[#1B263B] rounded-2xl p-6 shadow-md text-white flex flex-col relative overflow-hidden">
           <div className="absolute top-0 right-0 w-48 h-48 bg-[#0F4C81] rounded-full mix-blend-multiply filter blur-3xl opacity-50 translate-x-1/4 -translate-y-1/4 pointer-events-none"></div>
-          
+
           <h3 className="font-bold text-lg text-white mb-6 relative z-10">Ações Rápidas</h3>
-          
+
           <div className="space-y-3 flex-1 relative z-10">
-            <button onClick={() => setIsModalVendaOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+            <button type="button" onClick={() => setIsModalVendaOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
               <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
                 <SalesIcon />
               </div>
@@ -322,7 +380,7 @@ export default function Dashboard({ setActiveTab }) {
               </div>
             </button>
 
-            <button onClick={() => setIsModalPagamentoOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+            <button type="button" onClick={() => setIsModalPagamentoOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
               <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
                 <FinanceIcon />
               </div>
@@ -332,7 +390,7 @@ export default function Dashboard({ setActiveTab }) {
               </div>
             </button>
 
-            <button onClick={() => setIsModalOSOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+            <button type="button" onClick={() => setIsModalOSOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
               <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
                 <OSIcon />
               </div>
@@ -347,22 +405,22 @@ export default function Dashboard({ setActiveTab }) {
       </div>
 
       {/* Renderização dos Modais */}
-      <ModalPedidoVenda 
-        isOpen={isModalVendaOpen} 
-        onClose={() => setIsModalVendaOpen(false)} 
-        onSuccess={fetchDashboardData} 
+      <ModalPedidoVenda
+        isOpen={isModalVendaOpen}
+        onClose={() => setIsModalVendaOpen(false)}
+        onSuccess={fetchDashboardData}
       />
-      
-      <ModalPagamento 
-        isOpen={isModalPagamentoOpen} 
-        onClose={() => setIsModalPagamentoOpen(false)} 
-        onSuccess={fetchDashboardData} 
+
+      <ModalPagamento
+        isOpen={isModalPagamentoOpen}
+        onClose={() => setIsModalPagamentoOpen(false)}
+        onSuccess={fetchDashboardData}
       />
-      
-      <ModalNovaOS 
-        isOpen={isModalOSOpen} 
-        onClose={() => setIsModalOSOpen(false)} 
-        onSuccess={fetchDashboardData} 
+
+      <ModalNovaOS
+        isOpen={isModalOSOpen}
+        onClose={() => setIsModalOSOpen(false)}
+        onSuccess={fetchDashboardData}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import ModalNovoCliente from "@/modules/clientes/components/ModalNovoCliente";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
 import { supabase } from "@/supabaseClient";
@@ -24,6 +24,9 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const [vendaGerada, setVendaGerada] = useState(null);
   const dataHoje = new Date().toISOString().split('T')[0];
 
+  const salvandoRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
+
   const [itensPedido, setItensPedido] = useState([]);
   const [produtoBusca, setProdutoBusca] = useState('');
   const [produtosSugeridos, setProdutosSugeridos] = useState([]);
@@ -40,8 +43,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const [osResponsavel, setOsResponsavel] = useState('Elias Bruno');
 
   const [clienteBusca, setClienteBusca] = useState('');
-  const [clienteTelefone, setClienteTelefone] = useState(''); 
-  const [clienteEndereco, setClienteEndereco] = useState(''); 
+  const [clienteTelefone, setClienteTelefone] = useState('');
+  const [clienteEndereco, setClienteEndereco] = useState('');
   const [clientesSugeridos, setClientesSugeridos] = useState([]);
   const [showSugestoes, setShowSugestoes] = useState(false);
   const [clienteSelecionadoObj, setClienteSelecionadoObj] = useState(null);
@@ -65,7 +68,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   useEffect(() => {
     if (pedidoSelecionado) {
       setEtapaAtual(1);
-      setItensPedido(pedidoSelecionado.itens || []); 
+      setItensPedido(pedidoSelecionado.itens || []);
       setClienteBusca(pedidoSelecionado.clientes?.nome_razao || pedidoSelecionado.cliente || '');
       setClienteTelefone(pedidoSelecionado.clientes?.telefone || '');
       if (pedidoSelecionado.cliente_id) setClienteSelecionadoObj({ id: pedidoSelecionado.cliente_id });
@@ -84,8 +87,10 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     setItensPedido([]); setProdutoBusca(''); setNovoItemDesc(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
     setClienteBusca(''); setClienteTelefone(''); setClienteEndereco(''); setClienteSelecionadoObj(null);
     setMetodoEntrega('Balcão'); setEnderecoEntrega('');
-    setStatus('Em Andamento'); setDesconto(''); setObservacoes(''); 
-    
+    setStatus('Em Andamento'); setDesconto(''); setObservacoes('');
+    salvandoRef.current = false;
+    setIsSaving(false);
+
     // Reseta a O.S
     setGerarOSVinculada(false); setOsDescricao(''); setOsPrazo(''); setOsResponsavel('Elias Bruno');
     setVendaGerada(null);
@@ -99,7 +104,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const buscarProdutos = async (termo) => {
     setProdutoBusca(termo); setNovoItemDesc(termo); setNovoItemProdutoId(null);
     if (termo.length < 2) { setProdutosSugeridos([]); setShowSugestoesProduto(false); return; }
-    
+
     const { data } = await supabase.from('produtos').select('id, nome, preco_venda, unidade_medida').eq('ativo', true).ilike('nome', `%${termo}%`).limit(5);
     if (data) { setProdutosSugeridos(data); setShowSugestoesProduto(true); }
   };
@@ -107,8 +112,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const selecionarProduto = (produto) => {
     setProdutoBusca(produto.nome); setNovoItemDesc(produto.nome);
     setNovoItemValor(produto.preco_venda ? produto.preco_venda.toString() : '');
-    setNovoItemProdutoId(produto.id); // SALVA O ID PARA DAR BAIXA DEPOIS
-    document.getElementById('input-qtd')?.focus(); 
+    setNovoItemProdutoId(produto.id);
+    document.getElementById('input-qtd')?.focus();
   };
 
   const adicionarItem = () => {
@@ -118,18 +123,17 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
     const carrinhoNovo = [...itensPedido, {
       id: Date.now(),
-      produto_id: novoItemProdutoId, // ID DO ESTOQUE
+      produto_id: novoItemProdutoId,
       descricao: novoItemDesc,
       qtd: Number(novoItemQtd),
       precoUnitario: valorTratado
     }];
     setItensPedido(carrinhoNovo);
-    
-    // Auto-preenche a O.S com os itens do carrinho para poupar tempo
+
     if (!osDescricao) {
-       setOsDescricao(carrinhoNovo.map(i => `${i.qtd}x ${i.descricao}`).join('\n'));
+      setOsDescricao(carrinhoNovo.map(i => `${i.qtd}x ${i.descricao}`).join('\n'));
     }
-    
+
     setNovoItemDesc(''); setProdutoBusca(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
     setShowSugestoesProduto(false);
     setProdutosSugeridos([]);
@@ -146,11 +150,11 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   };
 
   const selecionarCliente = (cliente) => {
-    setClienteBusca(cliente.nome_razao); 
-    setClienteTelefone(cliente.telefone || ''); 
+    setClienteBusca(cliente.nome_razao);
+    setClienteTelefone(cliente.telefone || '');
     setClienteEndereco(cliente.logradouro || '');
     setEnderecoEntrega(cliente.logradouro || '');
-    setClienteSelecionadoObj(cliente); 
+    setClienteSelecionadoObj(cliente);
     setShowSugestoes(false);
   };
 
@@ -165,93 +169,150 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const voltarEtapa = () => setEtapaAtual(etapaAtual - 1);
 
   const handleFinalizar = async (acao = 'salvar') => {
-    const { data: { user } } = await supabase.auth.getUser();
+    if (salvandoRef.current || isSaving) return;
+    salvandoRef.current = true;
+    setIsSaving(true);
 
-    if (!user) return alert("Erro: Sessão não encontrada. Faça login novamente.");
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
 
-    let clienteId = clienteSelecionadoObj?.id;
+      if (!user) {
+        alert("Erro: Sessão não encontrada. Faça login novamente.");
+        return;
+      }
 
-    if (!clienteId) {
-      const { data: novoCli } = await supabase.from('clientes').insert([{ 
-        nome_razao: clienteBusca, telefone: clienteTelefone, logradouro: clienteEndereco, estagio_funil: 'Prospecção', status_temperatura: 'Frio' 
-      }]).select('id').single();
-      if(novoCli) clienteId = novoCli.id;
-    }
+      let clienteId = clienteSelecionadoObj?.id;
 
-    const resumoServicos = itensPedido.map(i => `${i.qtd}x ${i.descricao}`).join(' | ');
+      if (!clienteId) {
+        const { data: novoCli, error: erroCli } = await supabase
+          .from('clientes')
+          .insert([{
+            nome_razao: clienteBusca,
+            telefone: clienteTelefone,
+            logradouro: clienteEndereco,
+            estagio_funil: 'Prospecção',
+            status_temperatura: 'Frio'
+          }])
+          .select('id')
+          .single();
 
-    const dadosPedido = {
-      user_id: user.id,
-      cliente_id: clienteId,
-      valor_total: totalCarrinho,
-      desconto: isNaN(valorDesconto) ? 0 : valorDesconto,
-      condicao_pagamento: condicaoPagamento,
-      status: status,
-      vendedor: vendedor,
-      observacoes: observacoes,
-      data: dataPedido,
-      servico: resumoServicos,
-      metodo_entrega: metodoEntrega,
-      endereco_entrega: metodoEntrega !== 'Balcão' ? enderecoEntrega : null
-    };
+        if (erroCli) {
+          alert(`Erro ao cadastrar cliente: ${erroCli.message}`);
+          return;
+        }
+        if (novoCli) clienteId = novoCli.id;
+      }
 
-    const currentId = vendaGerada?.id || pedidoSelecionado?.id;
-    let vendaSalva;
+      const resumoServicos = itensPedido.map(i => `${i.qtd}x ${i.descricao}`).join(' | ');
 
-    if (currentId) {
-      // ATUALIZAÇÃO
-      const { data, error } = await supabase.from('vendas').update(dadosPedido).eq('id', currentId).select().single();
-      if (error) return alert(`Erro do Banco: ${error.message}`);
-      vendaSalva = data;
-      await supabase.from('itens_venda').delete().eq('venda_id', currentId);
-    } else {
-      // CRIAÇÃO NOVA
-      const { data, error } = await supabase.from('vendas').insert([dadosPedido]).select().single();
-      if (error) return alert(`Erro do Banco: ${error.message}`);
-      vendaSalva = data;
-    }
-
-    setVendaGerada(vendaSalva);
-
-    // INSERE OS ITENS NO BANCO
-    if (itensPedido.length > 0) {
-      const payloadItens = itensPedido.map(item => ({
-        venda_id: vendaSalva.id,
-        produto_id: item.produto_id || null, 
-        descricao: item.descricao, 
-        quantidade: item.qtd,
-        preco_unitario: item.precoUnitario 
-      }));
-      await supabase.from('itens_venda').insert(payloadItens);
-    }
-
-    // GERA A O.S EMBUTIDA (Se marcada)
-    if (gerarOSVinculada && !currentId) {
-      const novaOS = {
+      const dadosPedido = {
         user_id: user.id,
-        venda_id: vendaSalva.id,
-        tipo_op: 'Cliente',
-        data_abertura: dataHoje, 
-        data_conclusao: osPrazo || null,
-        solicitante_nome: clienteBusca, 
-        descricao_solicitacao: osDescricao || resumoServicos,
-        descricao: osDescricao || resumoServicos, 
-        responsavel: osResponsavel || vendedor,
-        status: 'Pendente',
+        cliente_id: clienteId,
+        valor_total: totalCarrinho,
+        desconto: isNaN(valorDesconto) ? 0 : valorDesconto,
+        condicao_pagamento: condicaoPagamento,
+        status: status,
+        vendedor: vendedor,
         observacoes: observacoes,
-        tipo_assinatura: 'manual',
-        materiais_utilizados: '[]' // A O.S não mexe mais no estoque!
+        data: dataPedido,
+        servico: resumoServicos,
+        metodo_entrega: metodoEntrega,
+        endereco_entrega: metodoEntrega !== 'Balcão' ? enderecoEntrega : null
       };
 
-      const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
-      if (errorOS) console.error("Aviso: Falha ao gerar a O.S oculta.", errorOS);
-    }
+      const currentId = vendaGerada?.id || pedidoSelecionado?.id;
+      let vendaSalva;
 
-    if (acao === 'checkout') {
-      setShowCheckout(true);
-    } else {
-      propOnSuccess && propOnSuccess();
-      propOnClose();
+      if (currentId) {
+        const { data, error } = await supabase
+          .from('vendas')
+          .update(dadosPedido)
+          .eq('id', currentId)
+          .select()
+          .single();
+        if (error) {
+          alert(`Erro do Banco: ${error.message}`);
+          return;
+        }
+        vendaSalva = data;
+        await supabase.from('itens_venda').delete().eq('venda_id', currentId);
+      } else {
+        const { data, error } = await supabase
+          .from('vendas')
+          .insert([dadosPedido])
+          .select()
+          .single();
+        if (error) {
+          alert(`Erro do Banco: ${error.message}`);
+          return;
+        }
+        vendaSalva = data;
+      }
+
+      setVendaGerada(vendaSalva);
+
+      // INSERE OS ITENS NO BANCO: a trigger em itens_venda dispara a baixa automática em movimentacoes_estoque
+      if (itensPedido.length > 0 && (currentId || status !== 'Orçamento')) {
+        const payloadItens = itensPedido.map(item => ({
+          venda_id: vendaSalva.id,
+          produto_id: item.produto_id || null,
+          descricao: item.descricao,
+          quantidade: item.qtd,
+          preco_unitario: item.precoUnitario,
+          user_id: user.id
+        }));
+        const { error: erroItens } = await supabase.from('itens_venda').insert(payloadItens);
+        if (erroItens) {
+          alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
+          return;
+        }
+      } else if (itensPedido.length > 0) {
+        const payloadItens = itensPedido.map(item => ({
+          venda_id: vendaSalva.id,
+          produto_id: null,
+          descricao: item.descricao,
+          quantidade: item.qtd,
+          preco_unitario: item.precoUnitario,
+          user_id: user.id
+        }));
+        const { error: erroItens } = await supabase.from('itens_venda').insert(payloadItens);
+        if (erroItens) {
+          alert(`Erro ao salvar itens do orçamento: ${erroItens.message}`);
+          return;
+        }
+      }
+
+      // GERA A O.S EMBUTIDA (Se marcada)
+      if (gerarOSVinculada && !currentId) {
+        const novaOS = {
+          user_id: user.id,
+          venda_id: vendaSalva.id,
+          tipo_op: 'Cliente',
+          data_abertura: dataHoje,
+          data_conclusao: osPrazo || null,
+          solicitante_nome: clienteBusca,
+          descricao_solicitacao: osDescricao || resumoServicos,
+          descricao: osDescricao || resumoServicos,
+          responsavel: osResponsavel || vendedor,
+          status: 'Pendente',
+          observacoes: observacoes,
+          tipo_assinatura: 'manual',
+          materiais_utilizados: '[]'
+        };
+
+        const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
+        if (errorOS) console.error("Aviso: Falha ao gerar a O.S oculta.", errorOS);
+      }
+
+      if (acao === 'checkout') {
+        setShowCheckout(true);
+      } else {
+        propOnSuccess && propOnSuccess();
+        propOnClose();
+      }
+    } finally {
+      salvandoRef.current = false;
+      setIsSaving(false);
     }
   };
 
@@ -261,12 +322,12 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     <>
       <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9990] flex items-center justify-center p-4 sm:p-6" onClick={fecharSugestoes}>
         <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in" onClick={e => e.stopPropagation()}>
-          
+
           <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-white shrink-0">
             <h3 className="text-xl font-bold text-[#0F4C81]">
               {pedidoSelecionado?.id ? `Pedido #${pedidoSelecionado.id}` : 'Nova Venda'}
             </h3>
-            
+
             <div className="hidden sm:flex items-center gap-2">
               <span className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold ${etapaAtual >= 1 ? 'bg-[#1B9C85] text-white' : 'bg-slate-100 text-slate-400'}`}>1</span>
               <div className={`w-8 h-1 rounded ${etapaAtual >= 2 ? 'bg-[#1B9C85]' : 'bg-slate-100'}`}></div>
@@ -278,7 +339,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           </div>
 
           <div className="p-6 overflow-y-auto custom-scrollbar flex-1 bg-slate-50/50">
-            
+
             {/* ETAPA 1 */}
             {etapaAtual === 1 && (
               <div className="space-y-6 animate-fade-in">
@@ -288,7 +349,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                   <div className="flex-1">
                     <label className="block text-xs font-medium text-slate-500 mb-1 flex items-center gap-1"><TagIcon /> Buscar Produto/Serviço</label>
                     <input type="text" value={produtoBusca} onChange={(e) => buscarProdutos(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && adicionarItem()} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" placeholder="Digite para buscar do estoque ou criar novo..." />
-                    
+
                     {showSugestoesProduto && produtosSugeridos.length > 0 && (
                       <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
                         {produtosSugeridos.map(p => (
@@ -362,9 +423,9 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                     <span className="text-sm font-semibold text-[#0F4C81] select-none flex items-center gap-1"><OSIcon /> Exige Ordem de Serviço (O.S)</span>
                   </label>
                 </div>
-                
+
                 <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-6">
-                  
+
                   {/* DADOS DO CLIENTE */}
                   <div className="space-y-4">
                     <div className="relative">
@@ -516,12 +577,22 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
                     <div className="mt-8 space-y-3">
                       {status === 'Orçamento' ? (
-                        <button onClick={() => handleFinalizar('salvar')} className="w-full py-3.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg font-bold transition-colors">
-                          Apenas Salvar Pedido
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleFinalizar('salvar')}
+                          className="w-full py-3.5 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white rounded-lg font-bold transition-colors"
+                        >
+                          {isSaving ? 'Salvando...' : 'Apenas Salvar Pedido'}
                         </button>
                       ) : (
-                        <button onClick={() => handleFinalizar('checkout')} className="w-full py-3.5 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-lg font-bold shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-2">
-                          Finalizar e Cobrar Agora 
+                        <button
+                          type="button"
+                          disabled={isSaving}
+                          onClick={() => handleFinalizar('checkout')}
+                          className="w-full py-3.5 bg-[#1B9C85] hover:bg-[#15806c] disabled:opacity-50 text-white rounded-lg font-bold shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-2"
+                        >
+                          {isSaving ? 'Processando...' : 'Finalizar e Cobrar Agora'}
                           <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
                         </button>
                       )}
@@ -545,11 +616,25 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
         </div>
       </div>
-      
+
       <div className="relative z-[10000]">
         <ModalNovoCliente isOpen={isNovoClienteOpen} onClose={() => setIsNovoClienteOpen(false)} />
         {showCheckout && (
-          <ModalPagamento isOpen={showCheckout} dadosIniciais={{ venda_id: vendaGerada?.id, cliente: clienteBusca, valor: totalCarrinho, descricao: `Pedido #${vendaGerada?.id || ''}`, condicao_pagamento: condicaoPagamento }} onClose={() => { setShowCheckout(false); propOnClose(); propOnSuccess && propOnSuccess(); }} />
+          <ModalPagamento
+            isOpen={showCheckout}
+            dadosIniciais={{
+              venda_id: vendaGerada?.id,
+              cliente: clienteBusca,
+              valor: totalCarrinho,
+              descricao: `Pedido #${vendaGerada?.id || ''}`,
+              condicao_pagamento: condicaoPagamento
+            }}
+            onClose={() => {
+              setShowCheckout(false);
+              propOnClose();
+              propOnSuccess && propOnSuccess();
+            }}
+          />
         )}
       </div>
     </>
