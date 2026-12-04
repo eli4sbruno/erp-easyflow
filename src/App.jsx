@@ -16,9 +16,11 @@ import Configuracoes from "@/modules/configuracoes/Configuracoes";
 // 2. Import do nosso novo Layout (que já contém Sidebar e Header)
 import MainLayout from "@/components/common/MainLayout";
 
+const PRODUCAO_ATIVA = false;
+
 export default function App() {
   const [session, setSession] = useState(null);
-  const [isCheckingSession, setIsCheckingSession] = useState(true); 
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
 
   // Lógica de Autenticação do Supabase (Mantida idêntica à sua)
   useEffect(() => {
@@ -38,7 +40,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
-    setSession(null); 
+    setSession(null);
   };
 
   // Ecrã de Loading Inicial (Mantido idêntico ao seu)
@@ -57,28 +59,35 @@ export default function App() {
     <Router>
       <Routes>
         {/* Rota Pública: Tela de Login */}
-        <Route 
-          path="/login" 
-          element={!session ? <Login setSession={setSession} /> : <Navigate to="/dashboard" replace />} 
+        <Route
+          path="/login"
+          element={!session ? <Login setSession={setSession} /> : <Navigate to="/dashboard" replace />}
         />
 
-        {/* 
+        {/*
           Rotas Privadas (Protegidas)
           Se não houver sessão, joga pro login. Se houver, renderiza o MainLayout.
           Tudo o que está dentro do MainLayout será jogado no <Outlet /> dele.
         */}
-        <Route 
+        <Route
           element={session ? <MainLayout session={session} handleLogout={handleLogout} /> : <Navigate to="/login" replace />}
         >
           {/* Se o usuário acessar a raiz do site, redireciona para o dashboard */}
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
-          
+
           {/* Nossas telas da V1 */}
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/financeiro" element={<div className="max-w-7xl mx-auto h-full"><Financeiro /></div>} />
           <Route path="/estoque" element={<div className="max-w-7xl mx-auto h-full"><Estoque /></div>} />
           <Route path="/vendas" element={<div className="max-w-7xl mx-auto h-full"><Vendas /></div>} />
-          <Route path="/producao" element={<div className="max-w-7xl mx-auto h-full"><Producao /></div>} />
+          <Route
+            path="/producao"
+            element={
+              PRODUCAO_ATIVA
+                ? <div className="max-w-7xl mx-auto h-full"><Producao /></div>
+                : <Navigate to="/dashboard" replace />
+            }
+          />
           <Route path="/agenda" element={<Agenda />} />
           <Route path="/clientes" element={<div className="max-w-7xl mx-auto h-full"><Clientes /></div>} />
           <Route path="/configuracoes" element={<div className="max-w-7xl mx-auto h-full"><Configuracoes /></div>} />

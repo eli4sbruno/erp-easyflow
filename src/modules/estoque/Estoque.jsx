@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovoItemEstoque from "./components/ModalNovoItemEstoque";
 import ModalMovimentacaoEstoque from "./components/ModalMovimentacaoEstoque";
@@ -47,9 +47,10 @@ export default function Estoque() {
 
   const [itens, setItens] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const syncTimeoutRef = useRef(null);
 
-  const fetchProdutos = async () => {
-    setIsLoading(true);
+  const fetchProdutos = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
     // SOFT DELETE: Busca apenas itens ativos
     const { data, error } = await supabase
       .from("produtos")
@@ -58,13 +59,72 @@ export default function Estoque() {
       .order("nome", { ascending: true });
 
     if (!error) setItens(data || []);
-    setIsLoading(false);
+    if (!silencioso) setIsLoading(false);
     setRefreshKey((prev) => prev + 1);
-  };
+  }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchProdutos({ silencioso: true });
+    }, 250);
+  }, [fetchProdutos]);
 
   useEffect(() => {
     fetchProdutos();
-  }, []);
+  }, [fetchProdutos]);
+
+  // --- SUPABASE REALTIME: Atualiza automaticamente quando o banco mudar ---
+  useEffect(() => {
+    const channel = supabase
+      .channel("estoque-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "produtos" },
+        (payload) => {
+          if (payload.eventType === "UPDATE" && payload.new) {
+            const atualizado = payload.new;
+            setItens((prev) => {
+              if (!atualizado.ativo) {
+                return prev.filter((item) => item.id !== atualizado.id);
+              }
+              const existe = prev.some((item) => item.id === atualizado.id);
+              if (!existe) {
+                return [...prev, atualizado].sort((a, b) =>
+                  (a.nome || "").localeCompare(b.nome || "")
+                );
+              }
+              return prev.map((item) =>
+                item.id === atualizado.id ? { ...item, ...atualizado } : item
+              );
+            });
+            setRefreshKey((prev) => prev + 1);
+          } else {
+            agendarSincronizacao();
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "movimentacoes_estoque" },
+        () => {
+          agendarSincronizacao();
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "estoque_saldos" },
+        () => {
+          agendarSincronizacao();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
 
   // Fechar o menu ao clicar fora dele
   useEffect(() => {
@@ -134,7 +194,7 @@ export default function Estoque() {
         return;
       }
 
-      await fetchProdutos();
+      await fetchProdutos({ silencioso: true });
     } catch (err) {
       console.error("Erro inesperado ao inativar item:", err);
       alert("Erro inesperado ao inativar o item.");
@@ -351,14 +411,14 @@ export default function Estoque() {
       <ModalNovoItemEstoque
         isOpen={isNovoItemOpen}
         onClose={() => setIsNovoItemOpen(false)}
-        onSuccess={fetchProdutos}
+        onSuccess={() => fetchProdutos({ silencioso: true })}
         itemParaEditar={produtoSelecionado}
       />
 
       <ModalMovimentacaoEstoque
         isOpen={isMovimentacaoOpen}
         onClose={() => setIsMovimentacaoOpen(false)}
-        onSuccess={fetchProdutos}
+        onSuccess={() => fetchProdutos({ silencioso: true })}
         produto={produtoSelecionado}
       />
 

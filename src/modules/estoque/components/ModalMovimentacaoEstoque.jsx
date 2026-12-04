@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
-import { registrarMovimentacao } from "@/services/estoqueService";
 
 export default function ModalMovimentacaoEstoque({
   isOpen,
@@ -30,6 +30,12 @@ export default function ModalMovimentacaoEstoque({
   const saldoAtual = Number(produto.quantidade_atual ?? produto.saldoTotal ?? 0);
   const isEntrada = tipo === "entrada";
 
+  const mapearOrigemTipo = () => {
+    if (tipo === "entrada") return "AJUSTE_ENTRADA";
+    if (tipo === "ajuste_inventario") return "INVENTARIO";
+    return "AJUSTE_SAIDA";
+  };
+
   const handleSalvar = async () => {
     const qtdNum = parseFloat(quantidade);
 
@@ -38,7 +44,7 @@ export default function ModalMovimentacaoEstoque({
       return;
     }
 
-    if (!isEntrada && saldoAtual - qtdNum < 0) {
+    if (!isEntrada && !produto.permitir_saldo_negativo && saldoAtual - qtdNum < 0) {
       alert("Estoque insuficiente para esta saída!");
       return;
     }
@@ -46,15 +52,42 @@ export default function ModalMovimentacaoEstoque({
     setIsSubmitting(true);
 
     try {
-      await registrarMovimentacao({
-        produto_id: produto.id,
-        deposito_id: depositoId || produto.deposito_id || null,
-        tipo,
-        quantidade: qtdNum,
-        custo_unitario: isEntrada && custoUnitario !== "" ? parseFloat(custoUnitario) : null,
-        motivo: observacao || null,
-        origem_tipo: "modal_estoque",
-      });
+      const delta = isEntrada ? Math.abs(qtdNum) : -Math.abs(qtdNum);
+      const idempotencyKey = `mov_manual:${produto.id}:${Date.now()}:${Math.random()
+        .toString(36)
+        .slice(2, 8)}`;
+
+      const { error: ledgerError } = await supabase.rpc(
+        "registrar_evento_estoque",
+        {
+          p_produto_id: produto.id,
+          p_delta: delta,
+          p_origem_tipo: mapearOrigemTipo(),
+          p_origem_id: null,
+          p_deposito_id: depositoId || produto.deposito_id || null,
+          p_idempotency_key: idempotencyKey,
+          p_observacao: observacao?.trim() || null,
+        }
+      );
+
+      if (ledgerError) {
+        throw new Error(ledgerError.message);
+      }
+
+      // Atualiza custo médio caso seja entrada com custo informado
+      if (isEntrada && custoUnitario !== "") {
+        const custoNum = parseFloat(custoUnitario);
+        if (!Number.isNaN(custoNum) && custoNum >= 0) {
+          const { error: custoError } = await supabase
+            .from("produtos")
+            .update({ custo_medio: custoNum })
+            .eq("id", produto.id);
+
+          if (custoError) {
+            console.error("Aviso: falha ao atualizar custo_medio:", custoError);
+          }
+        }
+      }
 
       if (onSuccess) onSuccess();
       onClose();

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+"use client";
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
 
@@ -14,13 +15,10 @@ export default function Financeiro() {
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const syncTimeoutRef = useRef(null);
 
-  useEffect(() => {
-    fetchTransacoes();
-  }, []);
-
-  const fetchTransacoes = async () => {
-    setIsLoading(true);
+  const fetchTransacoes = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
     const { data, error } = await supabase
       .from('transacoes')
       .select('*')
@@ -31,17 +29,41 @@ export default function Financeiro() {
     } else {
       setTransacoes(data || []);
     }
-    setIsLoading(false);
-  };
+    if (!silencioso) setIsLoading(false);
+  }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchTransacoes({ silencioso: true });
+    }, 250);
+  }, [fetchTransacoes]);
+
+  useEffect(() => {
+    fetchTransacoes();
+  }, [fetchTransacoes]);
+
+  // --- SUPABASE REALTIME ---
+  useEffect(() => {
+    const channel = supabase
+      .channel('financeiro-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transacoes' }, agendarSincronizacao)
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
 
   const apagarTransacao = async (id) => {
     if (!window.confirm("Deseja realmente excluir este lançamento financeiro?")) return;
-    
-    setTransacoes(transacoes.filter(t => t.id !== id));
+
+    setTransacoes(prev => prev.filter(t => t.id !== id));
     const { error } = await supabase.from('transacoes').delete().eq('id', id);
     if (error) {
       alert(`Erro ao excluir: ${error.message}`);
-      fetchTransacoes();
+      fetchTransacoes({ silencioso: true });
     }
   };
 
@@ -70,8 +92,8 @@ export default function Financeiro() {
           <h2 className="text-2xl font-bold text-[#0F4C81]">Gestão Financeira</h2>
           <p className="text-sm text-slate-500">Controlo de receitas, despesas e fluxo de caixa.</p>
         </div>
-        
-        <button 
+
+        <button
           onClick={() => setIsModalOpen(true)}
           className="px-5 py-2.5 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-xl font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
         >
@@ -103,12 +125,12 @@ export default function Financeiro() {
           <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
             <SearchIcon />
           </div>
-          <input 
-            type="text" 
+          <input
+            type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Buscar por cliente, descrição ou categoria..." 
-            className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] text-sm" 
+            placeholder="Buscar por cliente, descrição ou categoria..."
+            className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] text-sm"
           />
         </div>
       </div>
@@ -171,13 +193,13 @@ export default function Financeiro() {
 
       {/* Modal de Pagamento / Lançamento */}
       {isModalOpen && (
-        <ModalPagamento 
-          isOpen={isModalOpen} 
-          onClose={() => setIsModalOpen(false)} 
+        <ModalPagamento
+          isOpen={isModalOpen}
+          onClose={() => setIsModalOpen(false)}
           onSuccess={() => {
             setIsModalOpen(false);
-            fetchTransacoes();
-          }} 
+            fetchTransacoes({ silencioso: true });
+          }}
         />
       )}
     </div>

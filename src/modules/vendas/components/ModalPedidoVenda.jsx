@@ -16,6 +16,14 @@ const TruckIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColo
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 const parseMoedaToNumber = (v) => Number(v.toString().replace(/\./g, '').replace(',', '.'));
 
+const formatarNumeroPedido = (pedido) => {
+  if (pedido?.numero_pedido != null) {
+    return `#${String(pedido.numero_pedido).padStart(6, '0')}`;
+  }
+  if (!pedido?.id) return '';
+  return `#${String(pedido.id).replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+};
+
 export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSuccess: propOnSuccess, pedidoSelecionado }) {
   const [etapaAtual, setEtapaAtual] = useState(1);
 
@@ -66,9 +74,35 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const totalCarrinho = Math.max(0, totalCalculado);
 
   useEffect(() => {
+    const carregarItensDoPedido = async () => {
+      if (!pedidoSelecionado?.id) return;
+      if (Array.isArray(pedidoSelecionado.itens) && pedidoSelecionado.itens.length > 0) {
+        setItensPedido(pedidoSelecionado.itens);
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from('itens_venda')
+        .select('id, produto_id, descricao, quantidade, preco_unitario')
+        .eq('venda_id', pedidoSelecionado.id);
+
+      if (!error && data) {
+        setItensPedido(
+          data.map((i) => ({
+            id: i.id,
+            produto_id: i.produto_id,
+            descricao: i.descricao,
+            qtd: Number(i.quantidade || 1),
+            precoUnitario: Number(i.preco_unitario || 0),
+          }))
+        );
+      }
+    };
+
     if (pedidoSelecionado) {
       setEtapaAtual(1);
       setItensPedido(pedidoSelecionado.itens || []);
+      carregarItensDoPedido();
       setClienteBusca(pedidoSelecionado.clientes?.nome_razao || pedidoSelecionado.cliente || '');
       setClienteTelefone(pedidoSelecionado.clientes?.telefone || '');
       if (pedidoSelecionado.cliente_id) setClienteSelecionadoObj({ id: pedidoSelecionado.cliente_id });
@@ -76,6 +110,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
       setDesconto(pedidoSelecionado.desconto || '');
       setMetodoEntrega(pedidoSelecionado.metodo_entrega || 'Balcão');
       setEnderecoEntrega(pedidoSelecionado.endereco_entrega || '');
+      setObservacoes(pedidoSelecionado.observacoes || '');
+      setCondicaoPagamento(pedidoSelecionado.condicao_pagamento || 'À Vista');
       setVendaGerada(pedidoSelecionado);
     } else {
       resetForm();
@@ -91,7 +127,6 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     salvandoRef.current = false;
     setIsSaving(false);
 
-    // Reseta a O.S
     setGerarOSVinculada(false); setOsDescricao(''); setOsPrazo(''); setOsResponsavel('Elias Bruno');
     setVendaGerada(null);
   };
@@ -224,6 +259,34 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
       let vendaSalva;
 
       if (currentId) {
+        // 1. Se o pedido já existia e não era apenas Orçamento, estorna os itens antigos no Ledger antes de recriar
+        const statusAnterior = pedidoSelecionado?.status || vendaGerada?.status;
+        if (statusAnterior && statusAnterior !== 'Orçamento' && statusAnterior !== 'Cancelada') {
+          const { data: itensAntigos } = await supabase
+            .from('itens_venda')
+            .select('id, produto_id, quantidade')
+            .eq('venda_id', currentId);
+
+          if (itensAntigos?.length > 0) {
+            for (const antigo of itensAntigos) {
+              if (!antigo.produto_id) continue;
+              const { error: erroEstorno } = await supabase.rpc('registrar_evento_estoque', {
+                p_produto_id: antigo.produto_id,
+                p_delta: Math.abs(Number(antigo.quantidade || 0)),
+                p_origem_tipo: 'ESTORNO_VENDA',
+                p_origem_id: String(currentId),
+                p_deposito_id: null,
+                p_idempotency_key: `venda:${currentId}:item_antigo:${antigo.id}:estorno_edicao`,
+                p_observacao: `Estorno por edição do pedido ${formatarNumeroPedido(pedidoSelecionado || vendaGerada)}`
+              });
+              if (erroEstorno) {
+                alert(`Erro ao estornar estoque anterior: ${erroEstorno.message}`);
+                return;
+              }
+            }
+          }
+        }
+
         const { data, error } = await supabase
           .from('vendas')
           .update(dadosPedido)
@@ -251,8 +314,9 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
       setVendaGerada(vendaSalva);
 
-      // INSERE OS ITENS NO BANCO: a trigger em itens_venda dispara a baixa automática em movimentacoes_estoque
-      if (itensPedido.length > 0 && (currentId || status !== 'Orçamento')) {
+      const deveBaixarEstoque = status !== 'Orçamento' && status !== 'Cancelada';
+
+      if (itensPedido.length > 0) {
         const payloadItens = itensPedido.map(item => ({
           venda_id: vendaSalva.id,
           produto_id: item.produto_id || null,
@@ -261,24 +325,36 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           preco_unitario: item.precoUnitario,
           user_id: user.id
         }));
-        const { error: erroItens } = await supabase.from('itens_venda').insert(payloadItens);
+
+        const { data: itensInseridos, error: erroItens } = await supabase
+          .from('itens_venda')
+          .insert(payloadItens)
+          .select('id, produto_id, quantidade');
+
         if (erroItens) {
           alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
           return;
         }
-      } else if (itensPedido.length > 0) {
-        const payloadItens = itensPedido.map(item => ({
-          venda_id: vendaSalva.id,
-          produto_id: null,
-          descricao: item.descricao,
-          quantidade: item.qtd,
-          preco_unitario: item.precoUnitario,
-          user_id: user.id
-        }));
-        const { error: erroItens } = await supabase.from('itens_venda').insert(payloadItens);
-        if (erroItens) {
-          alert(`Erro ao salvar itens do orçamento: ${erroItens.message}`);
-          return;
+
+        // 2. Registra saída no Ledger central para cada item vinculado a produto
+        if (deveBaixarEstoque && itensInseridos?.length > 0) {
+          for (const itemSalvo of itensInseridos) {
+            if (!itemSalvo.produto_id) continue;
+            const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+              p_produto_id: itemSalvo.produto_id,
+              p_delta: -Math.abs(Number(itemSalvo.quantidade || 0)),
+              p_origem_tipo: 'VENDA',
+              p_origem_id: String(vendaSalva.id),
+              p_deposito_id: null,
+              p_idempotency_key: `venda:${vendaSalva.id}:item:${itemSalvo.id}:baixa`,
+              p_observacao: `Saída referente ao pedido ${formatarNumeroPedido(vendaSalva)}`
+            });
+
+            if (erroLedger) {
+              alert(`Erro ao dar baixa no estoque: ${erroLedger.message}`);
+              return;
+            }
+          }
         }
       }
 
@@ -325,7 +401,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
           <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-white shrink-0">
             <h3 className="text-xl font-bold text-[#0F4C81]">
-              {pedidoSelecionado?.id ? `Pedido #${pedidoSelecionado.id}` : 'Nova Venda'}
+              {pedidoSelecionado?.id ? `Pedido ${formatarNumeroPedido(pedidoSelecionado)}` : 'Nova Venda'}
             </h3>
 
             <div className="hidden sm:flex items-center gap-2">
@@ -626,7 +702,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
               venda_id: vendaGerada?.id,
               cliente: clienteBusca,
               valor: totalCarrinho,
-              descricao: `Pedido #${vendaGerada?.id || ''}`,
+              descricao: `Pedido ${formatarNumeroPedido(vendaGerada)}`,
               condicao_pagamento: condicaoPagamento
             }}
             onClose={() => {

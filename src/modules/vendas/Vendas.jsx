@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
@@ -12,31 +12,28 @@ const MenuIcon = () => <svg className="w-5 h-5" fill="currentColor" viewBox="0 0
 const PrintIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 
+const formatarRefVenda = (id) => {
+  if (!id) return '---';
+  const limpo = String(id).replace(/-/g, '');
+  return `#${limpo.slice(0, 8).toUpperCase()}`;
+};
+
 export default function Vendas() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [pedidoSelecionado, setPedidoSelecionado] = useState(null);
-  
+
   const [menuAbertoId, setMenuAbertoId] = useState(null);
   const [showCheckout, setShowCheckout] = useState(false);
 
   const [pedidos, setPedidos] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const syncTimeoutRef = useRef(null);
 
   const statusList = ['Orçamento', 'Aguardando Aprovação', 'Em Produção', 'Pronto', 'Entregue', 'Cancelada'];
 
-  useEffect(() => {
-    fetchPedidos();
-  }, []);
-
-  useEffect(() => {
-    const handleClickFora = () => setMenuAbertoId(null);
-    window.addEventListener('click', handleClickFora);
-    return () => window.removeEventListener('click', handleClickFora);
-  }, []);
-
-  const fetchPedidos = async () => {
-    setIsLoading(true);
+  const fetchPedidos = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
     const { data, error } = await supabase
       .from('vendas')
       .select('*, clientes(nome_razao)')
@@ -49,39 +46,150 @@ export default function Vendas() {
     } else {
       setPedidos(data || []);
     }
-    setIsLoading(false);
-  };
+    if (!silencioso) setIsLoading(false);
+  }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchPedidos({ silencioso: true });
+    }, 250);
+  }, [fetchPedidos]);
+
+  useEffect(() => {
+    fetchPedidos();
+  }, [fetchPedidos]);
+
+  // --- SUPABASE REALTIME ---
+  useEffect(() => {
+    const channel = supabase
+      .channel('vendas-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'vendas' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'itens_venda' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_ledger' }, agendarSincronizacao)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'clientes' }, agendarSincronizacao)
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
+
+  useEffect(() => {
+    const handleClickFora = () => setMenuAbertoId(null);
+    window.addEventListener('click', handleClickFora);
+    return () => window.removeEventListener('click', handleClickFora);
+  }, []);
 
   const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
+  const estornarItensVendaNoLedger = async (vendaId, motivoTexto) => {
+    const { data: itens, error: erroItens } = await supabase
+      .from('itens_venda')
+      .select('id, produto_id, quantidade')
+      .eq('venda_id', vendaId);
+
+    if (erroItens) {
+      throw new Error(`Erro ao consultar itens da venda: ${erroItens.message}`);
+    }
+
+    if (!itens || itens.length === 0) return;
+
+    for (const item of itens) {
+      if (!item.produto_id) continue;
+      const qtd = Number(item.quantidade || 0);
+      if (qtd <= 0) continue;
+
+      const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+        p_produto_id: item.produto_id,
+        p_delta: Math.abs(qtd),
+        p_origem_tipo: 'ESTORNO_VENDA',
+        p_origem_id: String(vendaId),
+        p_deposito_id: null,
+        p_idempotency_key: `venda:${vendaId}:item:${item.id}:estorno_cancelamento`,
+        p_observacao: motivoTexto || `Estorno por cancelamento da venda #${vendaId}`,
+      });
+
+      if (erroLedger) {
+        throw new Error(erroLedger.message);
+      }
+    }
+  };
+
   const atualizarStatus = async (id, novoStatus) => {
-    // Atualiza otimista (instantâneo na UI)
-    setPedidos(pedidos.map(p => p.id === id ? { ...p, status: novoStatus } : p));
-    
-    // Atualiza no banco
+    const pedidoAtual = pedidos.find(p => p.id === id);
+    const statusAnterior = pedidoAtual?.status;
+
+    if (novoStatus === 'Cancelada') {
+      await apagarPedido(id);
+      return;
+    }
+
+    setPedidos(prev => prev.map(p => p.id === id ? { ...p, status: novoStatus } : p));
+
     const { error } = await supabase.from('vendas').update({ status: novoStatus }).eq('id', id);
     if (error) {
       console.error("Erro ao atualizar status", error);
-      fetchPedidos(); // reverte se falhar
+      fetchPedidos({ silencioso: true });
+      return;
+    }
+
+    if (statusAnterior === 'Orçamento' && novoStatus !== 'Orçamento') {
+      const { data: itens } = await supabase
+        .from('itens_venda')
+        .select('id, produto_id, quantidade')
+        .eq('venda_id', id);
+
+      if (itens?.length > 0) {
+        for (const item of itens) {
+          if (!item.produto_id || Number(item.quantidade || 0) <= 0) continue;
+          const { error: erroBaixa } = await supabase.rpc('registrar_evento_estoque', {
+            p_produto_id: item.produto_id,
+            p_delta: -Math.abs(Number(item.quantidade)),
+            p_origem_tipo: 'VENDA',
+            p_origem_id: String(id),
+            p_deposito_id: null,
+            p_idempotency_key: `venda:${id}:item:${item.id}:baixa_aprovacao`,
+            p_observacao: `Saída referente à aprovação do pedido #${id}`,
+          });
+          if (erroBaixa) {
+            alert(`Erro ao dar baixa no estoque: ${erroBaixa.message}`);
+            fetchPedidos({ silencioso: true });
+            break;
+          }
+        }
+      }
     }
   };
 
   const apagarPedido = async (id) => {
+    const pedidoAtual = pedidos.find(p => p.id === id);
+    const statusAnterior = pedidoAtual?.status;
+
     const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta venda?\n\nO status será alterado para 'Cancelada'. O histórico financeiro será mantido por questões de auditoria."
+      "Deseja realmente CANCELAR esta venda?\n\nO status será alterado para 'Cancelada' e os itens vinculados serão estornados no estoque. O histórico financeiro será mantido por questões de auditoria."
     );
-    
+
     if (!confirmacao) return;
 
-    // Atualiza otimista (faz o item sumir da tela instantaneamente)
-setPedidos(pedidos.filter(p => p.id !== id));
+    setPedidos(prev => prev.filter(p => p.id !== id));
 
-    // Atualiza no banco
-    const { error } = await supabase.from('vendas').update({ status: 'Cancelada' }).eq('id', id);
-    
-    if (error) {
-      alert(`Erro ao cancelar venda: ${error.message}`);
-      fetchPedidos(); // reverte se falhar
+    try {
+      if (statusAnterior && statusAnterior !== 'Orçamento' && statusAnterior !== 'Cancelada') {
+        await estornarItensVendaNoLedger(id, `Estorno por cancelamento da venda #${id}`);
+      }
+
+      const { error } = await supabase.from('vendas').update({ status: 'Cancelada' }).eq('id', id);
+
+      if (error) {
+        alert(`Erro ao cancelar venda: ${error.message}`);
+        fetchPedidos({ silencioso: true });
+      }
+    } catch (err) {
+      console.error("Erro ao estornar venda no Ledger:", err);
+      alert(`Erro ao estornar estoque da venda: ${err.message}`);
+      fetchPedidos({ silencioso: true });
     }
   };
 
@@ -96,7 +204,7 @@ setPedidos(pedidos.filter(p => p.id !== id));
   };
 
   const handlePedidoSalvo = () => {
-    fetchPedidos(); // Apenas recarrega a tabela, pois o ModalPedidoVenda já fez as cobranças.
+    fetchPedidos({ silencioso: true });
   };
 
   const toggleMenu = (e, id) => {
@@ -108,9 +216,12 @@ setPedidos(pedidos.filter(p => p.id !== id));
     const termo = searchTerm.toLowerCase();
     const nomeCliente = (p.clientes?.nome_razao || p.cliente || '').toLowerCase();
     const descServico = (p.servico || p.descricao || '').toLowerCase();
-    
-    return p.id?.toString().includes(termo) || 
-           nomeCliente.includes(termo) || 
+    const idStr = (p.id || '').toString().toLowerCase();
+    const idCurto = idStr.replace(/-/g, '').slice(0, 8);
+
+    return idStr.includes(termo) ||
+           idCurto.includes(termo.replace(/^#/, '')) ||
+           nomeCliente.includes(termo) ||
            descServico.includes(termo);
   });
 
@@ -122,9 +233,9 @@ setPedidos(pedidos.filter(p => p.id !== id));
             <h2 className="text-2xl font-bold text-[#0F4C81]">Gestão de Vendas</h2>
             <p className="text-sm text-slate-500">Acompanhamento de orçamentos, pedidos e clientes.</p>
           </div>
-          
+
           <div className="flex w-full sm:w-auto">
-            <button 
+            <button
               onClick={abrirNovoPedido}
               className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group"
               title="Novo Pedido"
@@ -163,12 +274,12 @@ setPedidos(pedidos.filter(p => p.id !== id));
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
               <SearchIcon />
             </div>
-            <input 
-              type="text" 
+            <input
+              type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por cliente, pedido ou serviço..." 
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm" 
+              placeholder="Buscar por cliente, ref/pedido ou serviço..."
+              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm"
             />
           </div>
           <button className="w-full md:w-auto flex items-center justify-center gap-2 px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 text-sm font-medium transition-colors">
@@ -199,8 +310,13 @@ setPedidos(pedidos.filter(p => p.id !== id));
                   pedidosFiltrados.map((pedido, i) => (
                     <tr key={pedido.id || i} className="hover:bg-slate-50 transition-colors">
                       <td className="px-6 py-4 font-semibold text-[#0F4C81]">
-                        <button onClick={() => abrirEdicaoPedido(pedido)} className="hover:underline">
-                          #{pedido.id || '---'}
+                        <button
+                          type="button"
+                          onClick={() => abrirEdicaoPedido(pedido)}
+                          title={`ID completo: ${pedido.id}`}
+                          className="hover:underline font-mono text-xs tracking-wide cursor-pointer"
+                        >
+                          {formatarRefVenda(pedido.id)}
                         </button>
                       </td>
                       <td className="px-6 py-4 text-xs">
@@ -221,11 +337,11 @@ setPedidos(pedidos.filter(p => p.id !== id));
                             value={pedido.status || 'Orçamento'}
                             onChange={(e) => atualizarStatus(pedido.id, e.target.value)}
                             className={`appearance-none w-full pl-3 pr-8 py-1.5 rounded-md text-[10px] uppercase tracking-wider font-bold border focus:outline-none focus:ring-1 cursor-pointer transition-colors
-                              ${pedido.status === 'Orçamento' ? 'bg-slate-100 text-slate-600 border-slate-200 focus:ring-slate-400' : 
-                                pedido.status === 'Aguardando Aprovação' ? 'bg-amber-100 text-amber-700 border-amber-200 focus:ring-amber-500' : 
-                                pedido.status === 'Em Produção' ? 'bg-blue-100 text-blue-700 border-blue-200 focus:ring-blue-500' : 
-                                pedido.status === 'Pronto' ? 'bg-indigo-100 text-indigo-700 border-indigo-200 focus:ring-indigo-500' : 
-                                pedido.status === 'Entregue' ? 'bg-green-100 text-green-700 border-green-200 focus:ring-green-500' : 
+                              ${pedido.status === 'Orçamento' ? 'bg-slate-100 text-slate-600 border-slate-200 focus:ring-slate-400' :
+                                pedido.status === 'Aguardando Aprovação' ? 'bg-amber-100 text-amber-700 border-amber-200 focus:ring-amber-500' :
+                                pedido.status === 'Em Produção' ? 'bg-blue-100 text-blue-700 border-blue-200 focus:ring-blue-500' :
+                                pedido.status === 'Pronto' ? 'bg-indigo-100 text-indigo-700 border-indigo-200 focus:ring-indigo-500' :
+                                pedido.status === 'Entregue' ? 'bg-green-100 text-green-700 border-green-200 focus:ring-green-500' :
                                 'bg-red-100 text-red-700 border-red-200 focus:ring-red-500'
                               }`}
                           >
@@ -239,7 +355,7 @@ setPedidos(pedidos.filter(p => p.id !== id));
                         </div>
                       </td>
                       <td className="px-6 py-4 text-center relative">
-                        <button 
+                        <button
                           onClick={(e) => toggleMenu(e, pedido.id)}
                           className={`p-2 rounded-lg transition-colors ${menuAbertoId === pedido.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
                         >
@@ -248,16 +364,16 @@ setPedidos(pedidos.filter(p => p.id !== id));
 
                         {menuAbertoId === pedido.id && (
                           <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
-                            
-                            <button 
-                              onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }} 
+
+                            <button
+                              onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                             >
                               <EditIcon /> Visualizar / Editar
                             </button>
 
-                            <button 
-                              onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }} 
+                            <button
+                              onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
                             >
                               <PrintIcon /> Imprimir Orçamento
@@ -265,13 +381,13 @@ setPedidos(pedidos.filter(p => p.id !== id));
 
                             <div className="h-px bg-slate-100 my-1 mx-3"></div>
 
-                            <button 
-                              onClick={() => { apagarPedido(pedido.id); setMenuAbertoId(null); }} 
+                            <button
+                              onClick={() => { apagarPedido(pedido.id); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
                             >
                               <TrashIcon /> Cancelar Venda
                             </button>
-                            
+
                           </div>
                         )}
                       </td>
@@ -284,13 +400,12 @@ setPedidos(pedidos.filter(p => p.id !== id));
         </div>
       </div>
 
-      <ModalPedidoVenda 
-        isOpen={isModalOpen} 
-        onClose={() => setIsModalOpen(false)} 
+      <ModalPedidoVenda
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
         onSuccess={handlePedidoSalvo}
-        pedidoSelecionado={pedidoSelecionado} 
+        pedidoSelecionado={pedidoSelecionado}
       />
-
     </>
   );
 }

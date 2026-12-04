@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
-import ImprimirReciboPDV from "./ImprimirReciboPDV"; // <-- Import da Impressão
+import ImprimirReciboPDV from "./ImprimirReciboPDV";
 
 // Ícones básicos
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 const SearchIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
+const ChevronDownIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>;
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
@@ -22,6 +23,10 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
   const [carrinho, setCarrinho] = useState([]);
   const [cliente, setCliente] = useState('Cliente Balcão');
+  const [clienteId, setClienteId] = useState(null);
+  const [clientesCadastrados, setClientesCadastrados] = useState([]);
+  const [showClientesDropdown, setShowClientesDropdown] = useState(false);
+
   const [descontoStr, setDescontoStr] = useState('');
   const [observacao, setObservacao] = useState('');
 
@@ -48,22 +53,35 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setShowSugestoes(false);
     setCarrinho([]);
     setCliente('Cliente Balcão');
+    setClienteId(null);
+    setShowClientesDropdown(false);
     setDescontoStr('');
     setObservacao('');
     setShowPagamento(false);
     setReciboData(null);
   };
 
-  // Limpar os intervalos de clique caso o componente desmonte
+  const carregarClientes = async () => {
+    const { data, error } = await supabase
+      .from('clientes')
+      .select('id, nome_razao')
+      .order('nome_razao', { ascending: true })
+      .limit(100);
+
+    if (!error && data) {
+      setClientesCadastrados(data);
+    }
+  };
+
   useEffect(() => {
     return () => stopChanging();
   }, []);
 
-  // Foca no input de busca sempre que o modal abrir
   useEffect(() => {
     if (isOpen) {
       salvandoRef.current = false;
       setIsSaving(false);
+      carregarClientes();
       setTimeout(() => buscaInputRef.current?.focus(), 100);
     }
   }, [isOpen]);
@@ -87,6 +105,10 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
           if (carrinho.length > 0 && !isSaving) setShowPagamento(true);
           break;
         case 'Escape':
+          if (showClientesDropdown) {
+            setShowClientesDropdown(false);
+            return;
+          }
           if (carrinho.length > 0) {
             if (window.confirm("Deseja cancelar a venda atual e limpar o carrinho?")) {
               setCarrinho([]);
@@ -108,7 +130,33 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, showPagamento, carrinho, reciboData, isSaving]);
+  }, [isOpen, showPagamento, carrinho, reciboData, isSaving, showClientesDropdown]);
+
+  // --- SELETOR RÁPIDO DE CLIENTE ---
+  const clientesFiltrados = clientesCadastrados.filter((c) => {
+    const termo = (cliente || '').trim().toLowerCase();
+    if (!termo || termo === 'cliente balcão') return true;
+    return (c.nome_razao || '').toLowerCase().includes(termo);
+  });
+
+  const handleClienteInputChange = (e) => {
+    const valor = e.target.value;
+    setCliente(valor);
+    setClienteId(null);
+    setShowClientesDropdown(true);
+  };
+
+  const selecionarClienteCadastrado = (cli) => {
+    setCliente(cli.nome_razao);
+    setClienteId(cli.id);
+    setShowClientesDropdown(false);
+  };
+
+  const selecionarClienteBalcao = () => {
+    setCliente('Cliente Balcão');
+    setClienteId(null);
+    setShowClientesDropdown(false);
+  };
 
   // --- LÓGICA DE BUSCA COM PRÉVIA (Dropdown) ---
   const handleBuscaChange = async (e) => {
@@ -196,7 +244,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     }, 400);
   };
 
-  // --- GRAVAÇÃO DA VENDA E ITENS (A trigger em itens_venda faz a baixa automática no estoque) ---
+  // --- GRAVAÇÃO DA VENDA, ITENS E BAIXA NO LEDGER ---
   const confirmarVendaPDV = async () => {
     if (salvandoRef.current || isSaving || carrinho.length === 0) return;
     salvandoRef.current = true;
@@ -211,15 +259,17 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
       const dataHoje = new Date().toISOString().split('T')[0];
       const resumoServicos = carrinho.map(item => `${item.quantidade}x ${item.nome}`).join(' | ');
+      const nomeClienteFinal = (cliente || '').trim() || 'Cliente Balcão';
 
       const dadosVenda = {
         user_id: user.id,
+        cliente_id: clienteId || null,
         valor_total: total,
         desconto: desconto,
         condicao_pagamento: 'À Vista',
         status: 'Concluído',
         vendedor: 'Caixa (PDV)',
-        observacoes: observacao || `Cliente: ${cliente || 'Cliente Balcão'}`,
+        observacoes: observacao || `Cliente: ${nomeClienteFinal}`,
         data: dataHoje,
         servico: resumoServicos,
         metodo_entrega: 'Balcão'
@@ -245,18 +295,40 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         user_id: user.id
       }));
 
-      const { error: erroItens } = await supabase
+      const { data: itensInseridos, error: erroItens } = await supabase
         .from('itens_venda')
-        .insert(payloadItens);
+        .insert(payloadItens)
+        .select('id, produto_id, quantidade');
 
       if (erroItens) {
         alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
         return;
       }
 
+      if (itensInseridos?.length > 0) {
+        for (const itemSalvo of itensInseridos) {
+          if (!itemSalvo.produto_id || Number(itemSalvo.quantidade || 0) <= 0) continue;
+
+          const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+            p_produto_id: itemSalvo.produto_id,
+            p_delta: -Math.abs(Number(itemSalvo.quantidade)),
+            p_origem_tipo: 'VENDA',
+            p_origem_id: String(vendaSalva.id),
+            p_deposito_id: null,
+            p_idempotency_key: `pdv:${vendaSalva.id}:item:${itemSalvo.id}:baixa`,
+            p_observacao: `Saída via PDV - Venda #${vendaSalva.id}`
+          });
+
+          if (erroLedger) {
+            alert(`Erro ao dar baixa no estoque pelo Ledger: ${erroLedger.message}`);
+            return;
+          }
+        }
+      }
+
       setReciboData({
         venda_id: vendaSalva.id,
-        cliente: cliente || 'Cliente Balcão',
+        cliente: nomeClienteFinal,
         itens: carrinho,
         subtotal: subtotal,
         desconto: desconto,
@@ -274,32 +346,45 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
   return (
     <>
-      {/* Container Principal do PDV, escondido se a impressão iniciar */}
-      <div className={`fixed inset-0 bg-slate-900/90 backdrop-blur-sm z-[9900] flex items-center justify-center p-4 ${reciboData ? 'hidden' : ''}`}>
-        <div className="bg-slate-100 rounded-xl shadow-2xl w-full max-w-6xl h-[85vh] flex flex-col overflow-hidden animate-fade-in" onClick={e => setShowSugestoes(false)}>
-
-          {/* HEADER DO PDV */}
+      <div className={`fixed inset-0 bg-slate-900/60 backdrop-blur-[2px] z-[9900] flex items-center justify-center p-4 ${reciboData ? 'hidden' : ''}`}>
+        <div
+          className="bg-[#F4F7F6] border border-slate-200 rounded-2xl shadow-2xl w-full max-w-6xl h-[86vh] flex flex-col overflow-hidden animate-fade-in"
+          onClick={() => {
+            setShowSugestoes(false);
+            setShowClientesDropdown(false);
+          }}
+        >
+          {/* HEADER ALINHADO AO ERP */}
           <div className="bg-[#0F4C81] text-white px-6 py-4 flex justify-between items-center shrink-0">
-            <div className="flex items-center gap-4">
-              <h2 className="text-xl font-black tracking-wide">CAIXA RÁPIDO (PDV)</h2>
-              <div className="hidden md:flex gap-3 text-xs font-semibold bg-slate-800/50 px-3 py-1.5 rounded-lg">
-                <span>[F2] Buscar</span>
-                <span>[F4] Desconto</span>
-                <span>[F12] Cobrar</span>
-                <span>[ESC] Cancelar</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-tight leading-none">Caixa Rápido (PDV)</h2>
+                <p className="text-[11px] text-sky-100/80 mt-1">Venda direta de balcão com baixa automática no estoque</p>
+              </div>
+              <div className="hidden md:flex items-center gap-2 ml-2 text-[11px] font-medium">
+                <span className="bg-white/10 border border-white/15 px-2.5 py-1 rounded-md text-sky-50">F2 Buscar</span>
+                <span className="bg-white/10 border border-white/15 px-2.5 py-1 rounded-md text-sky-50">F4 Desconto</span>
+                <span className="bg-[#1B9C85] border border-emerald-300/20 px-2.5 py-1 rounded-md text-white font-semibold">F12 Cobrar</span>
+                <span className="bg-white/10 border border-white/15 px-2.5 py-1 rounded-md text-sky-50">ESC Limpar/Sair</span>
               </div>
             </div>
-            <button onClick={() => { resetPDV(); onClose(); }} className="hover:text-red-400 transition-colors"><CloseIcon /></button>
+
+            <button
+              type="button"
+              onClick={() => { resetPDV(); onClose(); }}
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-sky-100 hover:text-white hover:bg-white/10 transition-colors"
+              title="Fechar PDV"
+            >
+              <CloseIcon />
+            </button>
           </div>
 
           <div className="flex flex-col lg:flex-row flex-1 overflow-hidden">
-
-            {/* LADO ESQUERDO: BUSCA E TABELA */}
-            <div className="flex-1 flex flex-col p-6 overflow-hidden">
-
-              {/* BARRA DE BUSCA COM DROPDOWN */}
-              <div className="relative mb-4 shrink-0">
-                <div className="absolute inset-y-0 left-0 pl-4 flex items-center pointer-events-none text-[#0F4C81]">
+            {/* COLUNA ESQUERDA: BUSCA E ITENS */}
+            <div className="flex-1 flex flex-col p-5 gap-4 overflow-hidden">
+              {/* BARRA DE BUSCA */}
+              <div className="relative shrink-0">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                   <SearchIcon />
                 </div>
                 <input
@@ -308,13 +393,13 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                   value={busca}
                   onChange={handleBuscaChange}
                   onKeyDown={handleBuscaKeyDown}
-                  placeholder="Bipe o código de barras ou digite o nome e aperte Enter..."
-                  className="w-full pl-12 pr-4 py-4 bg-white border-2 border-slate-300 rounded-xl text-lg font-bold text-slate-800 focus:outline-none focus:border-[#1B9C85] focus:ring-4 focus:ring-[#1B9C85]/20 shadow-sm"
+                  placeholder="Bipe o código de barras ou digite o nome do produto e aperte Enter..."
+                  className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-xs focus:outline-none focus:border-[#1B9C85] focus:ring-2 focus:ring-[#1B9C85]/20 transition-all"
                 />
 
-                {/* MODAL DE PRÉVIA DE SUGESTÕES */}
+                {/* DROPDOWN DE SUGESTÕES */}
                 {showSugestoes && sugestoes.length > 0 && (
-                  <div className="absolute top-full left-0 w-full mt-2 bg-white border border-slate-200 rounded-xl shadow-2xl z-[100] max-h-64 overflow-y-auto divide-y divide-slate-100">
+                  <div className="absolute top-full left-0 w-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl z-[100] max-h-64 overflow-y-auto divide-y divide-slate-100">
                     {sugestoes.map(prod => (
                       <div
                         key={prod.id}
@@ -322,13 +407,15 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                         className="px-4 py-3 hover:bg-slate-50 cursor-pointer flex justify-between items-center group transition-colors"
                       >
                         <div>
-                          <div className="font-bold text-slate-800 group-hover:text-[#0F4C81]">{prod.nome}</div>
-                          <div className="text-xs font-semibold text-slate-500">
-                            Estoque: <span className={prod.quantidade_atual <= 0 ? 'text-red-500' : 'text-[#1B9C85]'}>{prod.quantidade_atual} {prod.unidade_medida}</span>
-                            {prod.codigo_barras ? ` | Cód: ${prod.codigo_barras}` : ''}
+                          <div className="font-semibold text-sm text-slate-800 group-hover:text-[#0F4C81]">{prod.nome}</div>
+                          <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${prod.quantidade_atual <= 0 ? 'bg-red-50 text-red-600' : 'bg-emerald-50 text-[#1B9C85]'}`}>
+                              Estoque: {prod.quantidade_atual} {prod.unidade_medida || 'un'}
+                            </span>
+                            {prod.codigo_barras && <span>Cód: {prod.codigo_barras}</span>}
                           </div>
                         </div>
-                        <div className="font-black text-lg text-[#1B9C85]">
+                        <div className="font-bold text-sm text-[#0F4C81]">
                           {formatMoeda(prod.preco_venda)}
                         </div>
                       </div>
@@ -338,32 +425,46 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
               </div>
 
               {/* TABELA DE ITENS */}
-              <div className="flex-1 bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm flex flex-col">
-                <div className="overflow-y-auto flex-1 custom-scrollbar">
-                  <table className="w-full text-left text-slate-700">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase font-bold sticky top-0 z-10">
+              <div className="flex-1 bg-white border border-slate-200/90 rounded-xl shadow-xs overflow-hidden flex flex-col">
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-white">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Itens do Carrinho</span>
+                  <span className="text-xs font-semibold text-slate-400">
+                    {carrinho.reduce((acc, item) => acc + Number(item.quantidade || 0), 0)} un. no total
+                  </span>
+                </div>
+
+                <div className="overflow-y-auto flex-1">
+                  <table className="w-full text-left text-sm text-slate-600">
+                    <thead className="bg-slate-50/80 text-slate-500 text-xs font-semibold uppercase border-b border-slate-200/80 sticky top-0 z-10">
                       <tr>
-                        <th className="px-6 py-4 w-12 text-center">#</th>
-                        <th className="px-6 py-4">Produto</th>
-                        <th className="px-6 py-4 text-center w-32">Estoque</th>
-                        <th className="px-6 py-4 text-center w-40">Qtd</th>
-                        <th className="px-6 py-4 text-right w-32">Vlr. Unit</th>
-                        <th className="px-6 py-4 text-right w-32">Subtotal</th>
-                        <th className="px-6 py-4 text-center w-16"></th>
+                        <th className="px-4 py-3 w-12 text-center">#</th>
+                        <th className="px-4 py-3">Produto</th>
+                        <th className="px-4 py-3 text-center w-28">Estoque</th>
+                        <th className="px-4 py-3 text-center w-36">Qtd</th>
+                        <th className="px-4 py-3 text-right w-28">Vlr. Unit</th>
+                        <th className="px-4 py-3 text-right w-32">Subtotal</th>
+                        <th className="px-4 py-3 text-center w-14"></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {carrinho.length === 0 ? (
-                        <tr><td colSpan="7" className="py-20 text-center text-slate-400 font-medium">O carrinho está vazio. Comece a bipar os produtos.</td></tr>
+                        <tr>
+                          <td colSpan="7" className="py-20 text-center text-slate-400 text-sm">
+                            Nenhum item adicionado. Busque por nome ou bipe o código de barras para iniciar.
+                          </td>
+                        </tr>
                       ) : (
                         carrinho.map((item, index) => (
-                          <tr key={item.id} className="hover:bg-slate-50 transition-colors group">
-                            <td className="px-6 py-4 text-center text-slate-400 font-bold">{index + 1}</td>
-                            <td className="px-6 py-4 font-bold text-slate-800 text-sm">{item.nome}</td>
-                            <td className="px-6 py-4 text-center text-xs font-semibold text-slate-500">{item.quantidade_atual} {item.unidade_medida}</td>
-
-                            <td className="px-6 py-4 text-center select-none">
-                              <div className="flex items-center justify-center gap-2">
+                          <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                            <td className="px-4 py-3 text-center text-xs font-semibold text-slate-400">{index + 1}</td>
+                            <td className="px-4 py-3 font-semibold text-slate-800">{item.nome}</td>
+                            <td className="px-4 py-3 text-center">
+                              <span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-xs font-medium">
+                                {item.quantidade_atual} {item.unidade_medida || 'un'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-center select-none">
+                              <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
                                 <button
                                   type="button"
                                   onMouseDown={() => startChanging(item.id, -1)}
@@ -371,11 +472,11 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                                   onMouseLeave={stopChanging}
                                   onTouchStart={() => startChanging(item.id, -1)}
                                   onTouchEnd={stopChanging}
-                                  className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 active:bg-slate-300 rounded font-bold text-slate-600 transition-colors"
+                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#0F4C81] font-bold transition-colors"
                                 >
                                   -
                                 </button>
-                                <span className="w-8 text-center font-bold text-lg">{item.quantidade}</span>
+                                <span className="w-8 text-center font-bold text-sm text-slate-800">{item.quantidade}</span>
                                 <button
                                   type="button"
                                   onMouseDown={() => startChanging(item.id, 1)}
@@ -383,17 +484,23 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                                   onMouseLeave={stopChanging}
                                   onTouchStart={() => startChanging(item.id, 1)}
                                   onTouchEnd={stopChanging}
-                                  className="w-8 h-8 flex items-center justify-center bg-slate-100 hover:bg-slate-200 active:bg-slate-300 rounded font-bold text-slate-600 transition-colors"
+                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#1B9C85] font-bold transition-colors"
                                 >
                                   +
                                 </button>
                               </div>
                             </td>
-
-                            <td className="px-6 py-4 text-right font-medium">{formatMoeda(item.preco_venda)}</td>
-                            <td className="px-6 py-4 text-right font-bold text-[#0F4C81]">{formatMoeda(item.quantidade * item.preco_venda)}</td>
-                            <td className="px-6 py-4 text-center">
-                              <button type="button" onClick={() => removerItem(item.id)} className="text-slate-300 hover:text-red-500 transition-colors p-2"><TrashIcon /></button>
+                            <td className="px-4 py-3 text-right font-medium text-slate-600">{formatMoeda(item.preco_venda)}</td>
+                            <td className="px-4 py-3 text-right font-bold text-[#0F4C81]">{formatMoeda(item.quantidade * item.preco_venda)}</td>
+                            <td className="px-4 py-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => removerItem(item.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
+                                title="Remover item"
+                              >
+                                <TrashIcon />
+                              </button>
                             </td>
                           </tr>
                         ))
@@ -404,46 +511,130 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
               </div>
             </div>
 
-            {/* LADO DIREITO: PAINEL DE FECHAMENTO */}
-            <div className="w-full lg:w-96 bg-white border-l border-slate-200 p-6 flex flex-col justify-between shrink-0 shadow-[-4px_0_15px_-3px_rgba(0,0,0,0.05)] z-20">
-              <div className="space-y-6">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Cliente</label>
-                  <input type="text" value={cliente} onChange={(e) => setCliente(e.target.value)} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold focus:outline-none focus:border-[#0F4C81]" placeholder="Cliente Balcão" />
+            {/* COLUNA DIREITA: FECHAMENTO DO CAIXA */}
+            <div className="w-full lg:w-96 bg-white border-t lg:border-t-0 lg:border-l border-slate-200/90 p-5 flex flex-col justify-between shrink-0">
+              <div className="space-y-4">
+                {/* SELETOR RÁPIDO DE CLIENTE CADASTRADO + TEXTO LIVRE */}
+                <div className="relative" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">Cliente</label>
+                    <button
+                      type="button"
+                      onClick={selecionarClienteBalcao}
+                      className="text-[11px] font-semibold text-[#0F4C81] hover:text-[#1B9C85] transition-colors cursor-pointer"
+                    >
+                      Usar Balcão
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={cliente}
+                      onFocus={() => setShowClientesDropdown(true)}
+                      onChange={handleClienteInputChange}
+                      className="w-full pl-3.5 pr-9 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:bg-white focus:outline-none focus:border-[#0F4C81] focus:ring-2 focus:ring-[#0F4C81]/15 transition-all"
+                      placeholder="Buscar cliente cadastrado ou digitar nome..."
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowClientesDropdown((prev) => !prev)}
+                      className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                      title="Listar clientes cadastrados"
+                    >
+                      <ChevronDownIcon />
+                    </button>
+                  </div>
+
+                  {clienteId && (
+                    <span className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-emerald-50 text-[#1B9C85] text-[11px] font-semibold">
+                      Cliente cadastrado selecionado
+                    </span>
+                  )}
+
+                  {showClientesDropdown && (
+                    <div className="absolute top-full left-0 w-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl z-[120] max-h-52 overflow-y-auto divide-y divide-slate-100">
+                      <button
+                        type="button"
+                        onClick={selecionarClienteBalcao}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 flex items-center justify-between text-xs transition-colors cursor-pointer"
+                      >
+                        <span className="font-semibold text-slate-700">Cliente Balcão</span>
+                        <span className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-500">Padrão</span>
+                      </button>
+
+                      {clientesFiltrados.length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-slate-400">
+                          Nenhum cliente encontrado. O texto digitado será usado na venda.
+                        </div>
+                      ) : (
+                        clientesFiltrados.map((cli) => (
+                          <button
+                            key={cli.id}
+                            type="button"
+                            onClick={() => selecionarClienteCadastrado(cli)}
+                            className={`w-full text-left px-3.5 py-2.5 hover:bg-slate-50 flex items-center justify-between text-xs transition-colors cursor-pointer ${
+                              clienteId === cli.id ? 'bg-sky-50/70 text-[#0F4C81] font-semibold' : 'text-slate-700'
+                            }`}
+                          >
+                            <span className="truncate pr-2">{cli.nome_razao}</span>
+                            {clienteId === cli.id && (
+                              <span className="text-[10px] font-bold text-[#1B9C85] shrink-0">Selecionado</span>
+                            )}
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Desconto [F4] (R$)</label>
-                  <input id="input-desconto" type="number" value={descontoStr} onChange={(e) => setDescontoStr(e.target.value)} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm font-bold text-red-500 focus:outline-none focus:border-red-500" placeholder="0,00" />
+                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Desconto [F4] (R$)</label>
+                  <input
+                    id="input-desconto"
+                    type="number"
+                    value={descontoStr}
+                    onChange={(e) => setDescontoStr(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-[#1B9C85] focus:ring-2 focus:ring-[#1B9C85]/15 transition-all"
+                    placeholder="0,00"
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Observações Internas</label>
-                  <textarea value={observacao} onChange={(e) => setObservacao(e.target.value)} className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81] resize-none" rows="2" placeholder="Ex: Entregar amanhã cedo..."></textarea>
+                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Observações Internas</label>
+                  <textarea
+                    value={observacao}
+                    onChange={(e) => setObservacao(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm text-slate-700 focus:bg-white focus:outline-none focus:border-[#0F4C81] focus:ring-2 focus:ring-[#0F4C81]/15 transition-all resize-none"
+                    rows="2"
+                    placeholder="Ex: Retirada no balcão, observação de caixa..."
+                  />
                 </div>
               </div>
 
-              <div className="mt-8 pt-6 border-t border-slate-200">
-                <div className="flex justify-between items-center text-slate-500 mb-2 font-medium">
+              <div className="mt-6 pt-4 border-t border-slate-200/80 space-y-2.5">
+                <div className="flex justify-between items-center text-xs font-medium text-slate-500">
                   <span>Subtotal</span>
-                  <span>{formatMoeda(subtotal)}</span>
+                  <span className="text-sm font-semibold text-slate-700">{formatMoeda(subtotal)}</span>
                 </div>
+
                 {desconto > 0 && (
-                  <div className="flex justify-between items-center text-red-500 mb-2 font-bold">
-                    <span>Desconto</span>
+                  <div className="flex justify-between items-center text-xs font-semibold text-red-500">
+                    <span>Desconto aplicado</span>
                     <span>- {formatMoeda(desconto)}</span>
                   </div>
                 )}
-                <div className="flex justify-between items-end mt-4">
-                  <span className="text-sm font-bold text-slate-800 uppercase">Total Final</span>
-                  <span className="text-5xl font-black text-[#1B9C85] tracking-tight">{formatMoeda(total)}</span>
+
+                <div className="pt-2 border-t border-slate-100 flex justify-between items-baseline">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Total Final</span>
+                  <span className="text-3xl font-extrabold text-[#1B9C85] tracking-tight">{formatMoeda(total)}</span>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => carrinho.length > 0 && !isSaving && setShowPagamento(true)}
                   disabled={carrinho.length === 0 || isSaving}
-                  className="w-full mt-8 py-5 bg-[#1B9C85] hover:bg-[#15806c] disabled:bg-slate-300 text-white rounded-xl font-black text-xl tracking-wide shadow-xl shadow-[#1B9C85]/20 transition-all active:scale-95 flex items-center justify-center gap-2"
+                  className="w-full mt-3 py-3.5 px-4 bg-[#1B9C85] hover:bg-[#15806c] disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl font-bold text-sm tracking-wide shadow-sm transition-all active:scale-[0.99] flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                 >
                   {isSaving ? 'PROCESSANDO...' : 'COBRAR [F12]'}
                 </button>
@@ -459,6 +650,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
           isOpen={showPagamento}
           dadosIniciais={{
             cliente: cliente,
+            cliente_id: clienteId,
             valor: total,
             descricao: `Venda Rápida (PDV) - ${carrinho.reduce((acc, item) => acc + item.quantidade, 0)} Itens`,
             condicao_pagamento: 'avista'
@@ -468,7 +660,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         />
       )}
 
-      {/* CHAMA O RECIBO TÉRMICO */}
+      {/* RECIBO TÉRMICO */}
       {reciboData && (
         <ImprimirReciboPDV
           dadosRecibo={reciboData}

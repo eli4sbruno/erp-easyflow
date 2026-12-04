@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 
 // Importação dos Modais para as Ações Rápidas
@@ -48,6 +48,7 @@ const formatarVariacao = (pct) => {
 export default function Dashboard({ setActiveTab }) {
   const [userName, setUserName] = useState('Elias Bruno');
   const [isLoading, setIsLoading] = useState(true);
+  const syncTimeoutRef = useRef(null);
 
   const [isModalVendaOpen, setIsModalVendaOpen] = useState(false);
   const [isModalPagamentoOpen, setIsModalPagamentoOpen] = useState(false);
@@ -64,8 +65,8 @@ export default function Dashboard({ setActiveTab }) {
 
   const [ultimasVendas, setUltimasVendas] = useState([]);
 
-  const fetchDashboardData = useCallback(async () => {
-    setIsLoading(true);
+  const fetchDashboardData = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (user?.user_metadata?.full_name) {
@@ -141,13 +142,37 @@ export default function Dashboard({ setActiveTab }) {
     } catch (error) {
       console.error("Erro ao carregar Dashboard:", error);
     } finally {
-      setIsLoading(false);
+      if (!silencioso) setIsLoading(false);
     }
   }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchDashboardData({ silencioso: true });
+    }, 300);
+  }, [fetchDashboardData]);
 
   useEffect(() => {
     fetchDashboardData();
   }, [fetchDashboardData]);
+
+  // --- SUPABASE REALTIME ---
+  useEffect(() => {
+    const channel = supabase
+      .channel('dashboard-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'vendas' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'transacoes' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'producao' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'produtos' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_saldos' }, agendarSincronizacao)
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
 
   const formatarMoeda = (valor) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valor || 0);
@@ -186,7 +211,7 @@ export default function Dashboard({ setActiveTab }) {
         </p>
         <button
           type="button"
-          onClick={fetchDashboardData}
+          onClick={() => fetchDashboardData()}
           disabled={isLoading}
           className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 transition-colors"
         >
@@ -408,19 +433,19 @@ export default function Dashboard({ setActiveTab }) {
       <ModalPedidoVenda
         isOpen={isModalVendaOpen}
         onClose={() => setIsModalVendaOpen(false)}
-        onSuccess={fetchDashboardData}
+        onSuccess={() => fetchDashboardData({ silencioso: true })}
       />
 
       <ModalPagamento
         isOpen={isModalPagamentoOpen}
         onClose={() => setIsModalPagamentoOpen(false)}
-        onSuccess={fetchDashboardData}
+        onSuccess={() => fetchDashboardData({ silencioso: true })}
       />
 
       <ModalNovaOS
         isOpen={isModalOSOpen}
         onClose={() => setIsModalOSOpen(false)}
-        onSuccess={fetchDashboardData}
+        onSuccess={() => fetchDashboardData({ silencioso: true })}
       />
     </div>
   );

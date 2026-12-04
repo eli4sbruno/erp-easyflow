@@ -1,8 +1,8 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovaOS from "@/modules/producao/components/ModalNovaOS";
-import ImprimirOS from "@/modules/producao/components/ImprimirOS"; // <-- IMPORT ADICIONADO AQUI
+import ImprimirOS from "@/modules/producao/components/ImprimirOS";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 
 // --- Ícones ---
@@ -14,39 +14,27 @@ const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColo
 const ClockIcon = () => <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>;
 const KanbanIcon = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M4 5h4v14H4V5zm6 0h4v10h-4V5zm6 0h4v7h-4V5z"></path></svg>;
 const ListIcon = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M4 6h2v2H4V6zm0 5h2v2H4v-2zm0 5h2v2H4v-2zm4-10h12v2H8V6zm0 5h12v2H8v-2zm0 5h12v2H8v-2z"></path></svg>;
-const PrinterIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>; // <-- ÍCONE ADICIONADO AQUI
+const PrinterIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>;
 
 export default function Producao() {
   const [ordens, setOrdens] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  
+
   // Controle de Visualização (Kanban vs Histórico)
   const [viewMode, setViewMode] = useState('kanban'); // 'kanban' | 'historico'
-  
+
   // Controle de Modais e Menus
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [osSelecionada, setOsSelecionada] = useState(null);
   const [menuAbertoId, setMenuAbertoId] = useState(null);
-  
-  // <-- ESTADO DE IMPRESSÃO ADICIONADO AQUI
   const [osParaImprimir, setOsParaImprimir] = useState(null);
+  const syncTimeoutRef = useRef(null);
 
   const statusList = ['Pendente', 'Em Andamento', 'Concluída', 'Cancelada'];
 
-  useEffect(() => {
-    fetchOrdens();
-  }, []);
-
-  // Fecha o Kebab Menu se clicar fora dele
-  useEffect(() => {
-    const handleClickFora = () => setMenuAbertoId(null);
-    window.addEventListener('click', handleClickFora);
-    return () => window.removeEventListener('click', handleClickFora);
-  }, []);
-
-  const fetchOrdens = async () => {
-    setIsLoading(true);
+  const fetchOrdens = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
     const { data, error } = await supabase
       .from('producao')
       .select('*')
@@ -57,8 +45,39 @@ export default function Producao() {
     } else {
       setOrdens(data || []);
     }
-    setIsLoading(false);
-  };
+    if (!silencioso) setIsLoading(false);
+  }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchOrdens({ silencioso: true });
+    }, 250);
+  }, [fetchOrdens]);
+
+  useEffect(() => {
+    fetchOrdens();
+  }, [fetchOrdens]);
+
+  // --- SUPABASE REALTIME ---
+  useEffect(() => {
+    const channel = supabase
+      .channel('producao-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'producao' }, agendarSincronizacao)
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
+
+  // Fecha o Kebab Menu se clicar fora dele
+  useEffect(() => {
+    const handleClickFora = () => setMenuAbertoId(null);
+    window.addEventListener('click', handleClickFora);
+    return () => window.removeEventListener('click', handleClickFora);
+  }, []);
 
   const abrirNovaOS = () => {
     setOsSelecionada(null);
@@ -76,7 +95,7 @@ export default function Producao() {
     } else if (Array.isArray(os.materiais_utilizados)) {
       osParaEditar.itensCusto = os.materiais_utilizados;
     }
-    
+
     setOsSelecionada(osParaEditar);
     setIsModalOpen(true);
   };
@@ -85,18 +104,16 @@ export default function Producao() {
     const confirmacao = window.confirm(
       "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para mantermos o histórico de produção e auditoria intactos."
     );
-    
+
     if (!confirmacao) return;
 
-    // Atualização otimista (instantâneo na UI)
     setOrdens(prevOrdens => prevOrdens.map(os => os.id === id ? { ...os, status: 'Cancelada' } : os));
-    
-    // Atualiza no banco
+
     const { error } = await supabase.from('producao').update({ status: 'Cancelada' }).eq('id', id);
-    
+
     if (error) {
       alert("Erro ao cancelar O.S.");
-      fetchOrdens(); // reverte em caso de erro
+      fetchOrdens({ silencioso: true });
     }
   };
 
@@ -105,7 +122,7 @@ export default function Producao() {
     const { error } = await supabase.from('producao').update({ status: novoStatus }).eq('id', id);
     if (error) {
       console.error("Erro ao atualizar status", error);
-      fetchOrdens(); 
+      fetchOrdens({ silencioso: true });
     }
   };
 
@@ -169,19 +186,19 @@ export default function Producao() {
 
   return (
     <div className="space-y-6 animate-fade-in relative z-0 h-full flex flex-col pb-6 print:hidden">
-      
+
       {/* CABEÇALHO */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0">
         <div>
           <h2 className="text-2xl font-bold text-[#0F4C81]">Controle de Produção</h2>
           <p className="text-sm text-slate-500">
-            {viewMode === 'kanban' 
-              ? 'Arraste os cards para atualizar o status das Ordens de Serviço.' 
+            {viewMode === 'kanban'
+              ? 'Arraste os cards para atualizar o status das Ordens de Serviço.'
               : 'Histórico completo e detalhado de todas as produções.'}
           </p>
         </div>
-        
-        <button 
+
+        <button
           onClick={abrirNovaOS}
           className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group shrink-0"
           title="Nova O.S"
@@ -206,18 +223,18 @@ export default function Producao() {
             <div className="text-2xl font-black text-[#1B9C85]">{colunasKanban['Concluída'].length}</div>
           </div>
         </div>
-        
+
         <div className="w-full lg:w-fit flex flex-col sm:flex-row gap-3 mt-auto mb-auto">
           {/* Toggle de Visualização */}
           <div className="flex bg-slate-200/60 p-1 rounded-xl shrink-0">
-            <button 
-              onClick={() => setViewMode('kanban')} 
+            <button
+              onClick={() => setViewMode('kanban')}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'kanban' ? 'bg-white shadow-sm text-[#0F4C81]' : 'text-slate-500 hover:text-slate-700'}`}
             >
               <KanbanIcon /> Kanban
             </button>
-            <button 
-              onClick={() => setViewMode('historico')} 
+            <button
+              onClick={() => setViewMode('historico')}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'historico' ? 'bg-white shadow-sm text-[#0F4C81]' : 'text-slate-500 hover:text-slate-700'}`}
             >
               <ListIcon /> Histórico
@@ -228,12 +245,12 @@ export default function Producao() {
             <div className="pl-3 pointer-events-none text-slate-400">
               <SearchIcon />
             </div>
-            <input 
-              type="text" 
+            <input
+              type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar O.S, cliente ou desc..." 
-              className="w-full px-3 py-2 bg-transparent focus:outline-none text-sm font-medium text-slate-700" 
+              placeholder="Buscar O.S, cliente ou desc..."
+              className="w-full px-3 py-2 bg-transparent focus:outline-none text-sm font-medium text-slate-700"
             />
           </div>
         </div>
@@ -241,7 +258,7 @@ export default function Producao() {
 
       {/* CONDIÇÃO DE RENDERIZAÇÃO: KANBAN OU HISTÓRICO */}
       {viewMode === 'kanban' ? (
-        
+
         /* QUADRO KANBAN (DRAG AND DROP) */
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="flex-1 flex gap-6 overflow-x-auto custom-scrollbar pb-4 min-h-[500px]">
@@ -249,7 +266,7 @@ export default function Producao() {
               <div className="w-full flex items-center justify-center text-slate-400 font-medium">Carregando quadro de produção...</div>
             ) : (
               statusList.map(status => (
-                <div 
+                <div
                   key={status}
                   className={`flex flex-col w-80 shrink-0 bg-slate-50/80 border-t-4 rounded-xl shadow-sm transition-colors ${coresColuna[status]}`}
                 >
@@ -262,7 +279,7 @@ export default function Producao() {
 
                   <Droppable droppableId={status}>
                     {(provided, snapshot) => (
-                      <div 
+                      <div
                         ref={provided.innerRef}
                         {...provided.droppableProps}
                         className={`flex-1 flex flex-col gap-3 p-3 overflow-y-auto custom-scrollbar transition-colors ${snapshot.isDraggingOver ? 'bg-slate-200/50' : ''}`}
@@ -272,18 +289,18 @@ export default function Producao() {
                             Solte cards aqui
                           </div>
                         )}
-                        
+
                         {colunasKanban[status].map((os, index) => (
                           <Draggable key={os.id} draggableId={String(os.id)} index={index}>
                             {(provided, snapshot) => (
-                              <div 
+                              <div
                                 ref={provided.innerRef}
                                 {...provided.draggableProps}
                                 {...provided.dragHandleProps}
                                 onDoubleClick={() => abrirEdicaoOS(os)}
                                 className={`bg-white p-4 rounded-xl border group relative ${
-                                  snapshot.isDragging 
-                                    ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50' 
+                                  snapshot.isDragging
+                                    ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50'
                                     : 'shadow-sm border-slate-200 hover:border-[#0F4C81]/30 transition-colors'
                                 }`}
                                 style={{ ...provided.draggableProps.style }}
@@ -298,9 +315,9 @@ export default function Producao() {
                                     )}
                                   </div>
 
-                                  <button 
+                                  <button
                                     type="button"
-                                    onMouseDown={(e) => e.stopPropagation()} 
+                                    onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => toggleMenu(e, os.id)}
                                     className="text-slate-300 hover:text-[#0F4C81] p-1 rounded transition-colors -mr-2 -mt-2 cursor-pointer"
                                   >
@@ -309,30 +326,29 @@ export default function Producao() {
 
                                   {menuAbertoId === os.id && (
                                     <div className="absolute right-6 top-8 w-44 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-[100] animate-fade-in origin-top-right">
-                                      <button 
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); abrirEdicaoOS(os); setMenuAbertoId(null); }} 
+                                        onClick={(e) => { e.stopPropagation(); abrirEdicaoOS(os); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
                                       >
                                         <EyeIcon /> Visualizar / Editar
                                       </button>
-                                      
-                                      {/* <-- BOTÃO DE IMPRESSÃO ADICIONADO AQUI --> */}
-                                      <button 
+
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); setOsParaImprimir(os); setMenuAbertoId(null); }} 
+                                        onClick={(e) => { e.stopPropagation(); setOsParaImprimir(os); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
                                       >
                                         <PrinterIcon /> Imprimir O.S
                                       </button>
 
                                       <div className="h-px bg-slate-100 my-1 mx-2"></div>
-                                      <button 
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); apagarOS(os.id); setMenuAbertoId(null); }} 
+                                        onClick={(e) => { e.stopPropagation(); apagarOS(os.id); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2 text-xs font-bold text-red-500 hover:bg-red-50 flex items-center gap-2"
                                       >
                                         <TrashIcon /> Apagar O.S
@@ -371,7 +387,7 @@ export default function Producao() {
             )}
           </div>
         </DragDropContext>
-        
+
       ) : (
 
         /* LISTA HISTÓRICO (TABELA) */
@@ -420,25 +436,24 @@ export default function Producao() {
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex items-center justify-center gap-2">
-                          <button 
-                            onClick={() => abrirEdicaoOS(os)} 
+                          <button
+                            onClick={() => abrirEdicaoOS(os)}
                             className="p-2 bg-slate-100 hover:bg-slate-200 text-[#0F4C81] rounded-lg transition-colors"
                             title="Visualizar / Editar"
                           >
                             <EditIcon />
                           </button>
-                          
-                          {/* <-- BOTÃO DE IMPRIMIR NA TABELA --> */}
-                          <button 
-                            onClick={() => setOsParaImprimir(os)} 
+
+                          <button
+                            onClick={() => setOsParaImprimir(os)}
                             className="p-2 bg-slate-100 hover:bg-slate-200 text-[#0F4C81] rounded-lg transition-colors"
                             title="Imprimir O.S"
                           >
                             <PrinterIcon />
                           </button>
 
-                          <button 
-                            onClick={() => apagarOS(os.id)} 
+                          <button
+                            onClick={() => apagarOS(os.id)}
                             className="p-2 bg-slate-100 hover:bg-red-100 text-slate-400 hover:text-red-500 rounded-lg transition-colors"
                             title="Excluir O.S"
                           >
@@ -455,18 +470,18 @@ export default function Producao() {
         </div>
       )}
 
-      <ModalNovaOS 
-        isOpen={isModalOpen} 
-        onClose={() => setIsModalOpen(false)} 
-        onSuccess={fetchOrdens} 
-        dadosIniciais={osSelecionada} 
+      <ModalNovaOS
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        onSuccess={() => fetchOrdens({ silencioso: true })}
+        dadosIniciais={osSelecionada}
       />
 
       {/* RENDERIZAÇÃO DO COMPONENTE DE IMPRESSÃO */}
       {osParaImprimir && (
         <ImprimirOS os={osParaImprimir} onClose={() => setOsParaImprimir(null)} />
       )}
-      
+
     </div>
   );
 }
