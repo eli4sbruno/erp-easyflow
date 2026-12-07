@@ -238,6 +238,17 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         if (novoCli) clienteId = novoCli.id;
       }
 
+      const statusFinal =
+        acao === 'checkout'
+          ? 'Entregue'
+          : status !== 'Orçamento' && !gerarOSVinculada
+            ? 'Entregue'
+            : status;
+
+      if (statusFinal !== status) {
+        setStatus(statusFinal);
+      }
+
       const resumoServicos = itensPedido.map(i => `${i.qtd}x ${i.descricao}`).join(' | ');
 
       const dadosPedido = {
@@ -246,7 +257,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         valor_total: totalCarrinho,
         desconto: isNaN(valorDesconto) ? 0 : valorDesconto,
         condicao_pagamento: condicaoPagamento,
-        status: status,
+        status: statusFinal,
         vendedor: vendedor,
         observacoes: observacoes,
         data: dataPedido,
@@ -259,7 +270,6 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
       let vendaSalva;
 
       if (currentId) {
-        // 1. Se o pedido já existia e não era apenas Orçamento, estorna os itens antigos no Ledger antes de recriar
         const statusAnterior = pedidoSelecionado?.status || vendaGerada?.status;
         if (statusAnterior && statusAnterior !== 'Orçamento' && statusAnterior !== 'Cancelada') {
           const { data: itensAntigos } = await supabase
@@ -314,7 +324,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
       setVendaGerada(vendaSalva);
 
-      const deveBaixarEstoque = status !== 'Orçamento' && status !== 'Cancelada';
+      const deveBaixarEstoque = statusFinal !== 'Orçamento' && statusFinal !== 'Cancelada';
 
       if (itensPedido.length > 0) {
         const payloadItens = itensPedido.map(item => ({
@@ -336,7 +346,6 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           return;
         }
 
-        // 2. Registra saída no Ledger central para cada item vinculado a produto
         if (deveBaixarEstoque && itensInseridos?.length > 0) {
           for (const itemSalvo of itensInseridos) {
             if (!itemSalvo.produto_id) continue;
@@ -358,7 +367,6 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         }
       }
 
-      // GERA A O.S EMBUTIDA (Se marcada)
       if (gerarOSVinculada && !currentId) {
         const novaOS = {
           user_id: user.id,

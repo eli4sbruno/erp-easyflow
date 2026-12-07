@@ -12,10 +12,37 @@ const MenuIcon = () => <svg className="w-5 h-5" fill="currentColor" viewBox="0 0
 const PrintIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 
-const formatarRefVenda = (id) => {
-  if (!id) return '---';
-  const limpo = String(id).replace(/-/g, '');
+const formatarRefVenda = (pedido) => {
+  if (pedido?.numero_pedido != null) {
+    return `#${String(pedido.numero_pedido).padStart(6, '0')}`;
+  }
+  if (!pedido?.id) return '---';
+  const limpo = String(pedido.id).replace(/-/g, '');
   return `#${limpo.slice(0, 8).toUpperCase()}`;
+};
+
+const parseValorNumerico = (valor) => {
+  if (typeof valor === 'number') {
+    return Number.isFinite(valor) ? valor : 0;
+  }
+  if (typeof valor === 'string') {
+    const limpo = valor
+      .replace(/R\$/gi, '')
+      .replace(/\s+/g, '')
+      .replace(/\./g, '')
+      .replace(',', '.')
+      .trim();
+    const num = Number(limpo);
+    return Number.isFinite(num) ? num : 0;
+  }
+  return 0;
+};
+
+const obterStatusEfetivo = (pedido) => {
+  if (!pedido?.tem_os && (pedido?.status || '').toString().trim().toLowerCase() !== 'orçamento') {
+    return 'Entregue';
+  }
+  return pedido?.status || 'Orçamento';
 };
 
 export default function Vendas() {
@@ -30,22 +57,38 @@ export default function Vendas() {
   const [searchTerm, setSearchTerm] = useState('');
   const syncTimeoutRef = useRef(null);
 
-  const statusList = ['Orçamento', 'Aguardando Aprovação', 'Em Produção', 'Pronto', 'Entregue', 'Cancelada'];
+  const statusList = ['Orçamento', 'Aguardando Aprovação', 'Pronto', 'Entregue', 'Cancelada'];
 
   const fetchPedidos = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
-    const { data, error } = await supabase
-      .from('vendas')
-      .select('*, clientes(nome_razao)')
-      .neq('status', 'Cancelada')
-      .neq('status', 'CANCELADA')
-      .order('created_at', { ascending: false });
+
+    const [{ data, error }, { data: osData, error: erroOs }] = await Promise.all([
+      supabase
+        .from('vendas')
+        .select('*, clientes(nome_razao)')
+        .neq('status', 'Cancelada')
+        .neq('status', 'CANCELADA')
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('producao')
+        .select('venda_id')
+        .not('venda_id', 'is', null)
+    ]);
 
     if (error) {
       console.error('Erro ao buscar pedidos:', error);
     } else {
-      setPedidos(data || []);
+      if (erroOs) {
+        console.error('Erro ao buscar vínculos de O.S:', erroOs);
+      }
+      const vendasComOs = new Set((osData || []).map((row) => String(row.venda_id)));
+      const enriquecidos = (data || []).map((pedido) => ({
+        ...pedido,
+        tem_os: vendasComOs.has(String(pedido.id)),
+      }));
+      setPedidos(enriquecidos);
     }
+
     if (!silencioso) setIsLoading(false);
   }, []);
 
@@ -67,6 +110,7 @@ export default function Vendas() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'vendas' }, agendarSincronizacao)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'itens_venda' }, agendarSincronizacao)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'estoque_ledger' }, agendarSincronizacao)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'producao' }, agendarSincronizacao)
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'clientes' }, agendarSincronizacao)
       .subscribe();
 
@@ -214,16 +258,30 @@ export default function Vendas() {
 
   const pedidosFiltrados = pedidos.filter(p => {
     const termo = searchTerm.toLowerCase();
+    const termoLimpo = termo.replace(/^#/, '');
     const nomeCliente = (p.clientes?.nome_razao || p.cliente || '').toLowerCase();
     const descServico = (p.servico || p.descricao || '').toLowerCase();
     const idStr = (p.id || '').toString().toLowerCase();
     const idCurto = idStr.replace(/-/g, '').slice(0, 8);
+    const numSeq = p.numero_pedido != null ? String(p.numero_pedido).padStart(6, '0') : '';
 
     return idStr.includes(termo) ||
-           idCurto.includes(termo.replace(/^#/, '')) ||
+           idCurto.includes(termoLimpo) ||
+           (numSeq && numSeq.includes(termoLimpo)) ||
            nomeCliente.includes(termo) ||
            descServico.includes(termo);
   });
+
+  const totalOrcamentosAbertos = pedidos
+    .filter(p => obterStatusEfetivo(p) === 'Orçamento')
+    .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
+
+  const totalVendasConcluidas = pedidos
+    .filter(p => {
+      const st = obterStatusEfetivo(p).toLowerCase();
+      return st === 'pronto' || st === 'entregue' || st === 'concluído' || st === 'concluido';
+    })
+    .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
 
   return (
     <>
@@ -252,19 +310,19 @@ export default function Vendas() {
           <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-amber-400">
             <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Aguardando Aprovação</h3>
             <div className="text-2xl font-bold text-slate-800">
-              {pedidos.filter(p => p.status === 'Aguardando Aprovação').length}
+              {pedidos.filter(p => obterStatusEfetivo(p) === 'Aguardando Aprovação').length}
             </div>
           </div>
           <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#0F4C81]">
             <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Orçamentos Abertos</h3>
             <div className="text-2xl font-bold text-slate-800">
-              {formatMoeda(pedidos.filter(p => p.status === 'Orçamento').reduce((acc, curr) => acc + Number(curr.valor_total || curr.valor || 0), 0))}
+              {formatMoeda(totalOrcamentosAbertos)}
             </div>
           </div>
           <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#1B9C85]">
             <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Vendas Concluídas</h3>
             <div className="text-2xl font-bold text-slate-800">
-              {formatMoeda(pedidos.filter(p => p.status === 'Pronto' || p.status === 'Entregue').reduce((acc, curr) => acc + Number(curr.valor_total || curr.valor || 0), 0))}
+              {formatMoeda(totalVendasConcluidas)}
             </div>
           </div>
         </div>
@@ -307,92 +365,95 @@ export default function Vendas() {
                 ) : pedidosFiltrados.length === 0 ? (
                   <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-400">Nenhum pedido encontrado.</td></tr>
                 ) : (
-                  pedidosFiltrados.map((pedido, i) => (
-                    <tr key={pedido.id || i} className="hover:bg-slate-50 transition-colors">
-                      <td className="px-6 py-4 font-semibold text-[#0F4C81]">
-                        <button
-                          type="button"
-                          onClick={() => abrirEdicaoPedido(pedido)}
-                          title={`ID completo: ${pedido.id}`}
-                          className="hover:underline font-mono text-xs tracking-wide cursor-pointer"
-                        >
-                          {formatarRefVenda(pedido.id)}
-                        </button>
-                      </td>
-                      <td className="px-6 py-4 text-xs">
-                        {pedido.data ? new Date(pedido.data).toLocaleDateString('pt-BR') : '---'}
-                      </td>
-                      <td className="px-6 py-4 font-medium text-slate-800">
-                        {pedido.clientes?.nome_razao || pedido.cliente || 'Sem Nome'}
-                      </td>
-                      <td className="px-6 py-4 text-slate-500 truncate max-w-[180px]" title={pedido.servico}>
-                        {pedido.servico || pedido.descricao || '---'}
-                      </td>
-                      <td className="px-6 py-4 font-semibold text-slate-700">
-                        {formatMoeda(pedido.valor_total || pedido.valor)}
-                      </td>
-                      <td className="px-6 py-4">
-                        <div className="relative inline-block w-full max-w-[150px]">
-                          <select
-                            value={pedido.status || 'Orçamento'}
-                            onChange={(e) => atualizarStatus(pedido.id, e.target.value)}
-                            className={`appearance-none w-full pl-3 pr-8 py-1.5 rounded-md text-[10px] uppercase tracking-wider font-bold border focus:outline-none focus:ring-1 cursor-pointer transition-colors
-                              ${pedido.status === 'Orçamento' ? 'bg-slate-100 text-slate-600 border-slate-200 focus:ring-slate-400' :
-                                pedido.status === 'Aguardando Aprovação' ? 'bg-amber-100 text-amber-700 border-amber-200 focus:ring-amber-500' :
-                                pedido.status === 'Em Produção' ? 'bg-blue-100 text-blue-700 border-blue-200 focus:ring-blue-500' :
-                                pedido.status === 'Pronto' ? 'bg-indigo-100 text-indigo-700 border-indigo-200 focus:ring-indigo-500' :
-                                pedido.status === 'Entregue' ? 'bg-green-100 text-green-700 border-green-200 focus:ring-green-500' :
-                                'bg-red-100 text-red-700 border-red-200 focus:ring-red-500'
-                              }`}
+                  pedidosFiltrados.map((pedido, i) => {
+                    const statusEfetivo = obterStatusEfetivo(pedido);
+
+                    return (
+                      <tr key={pedido.id || i} className="hover:bg-slate-50 transition-colors">
+                        <td className="px-6 py-4 font-semibold text-[#0F4C81]">
+                          <button
+                            type="button"
+                            onClick={() => abrirEdicaoPedido(pedido)}
+                            title={`ID completo: ${pedido.id}`}
+                            className="hover:underline font-mono text-xs tracking-wide cursor-pointer"
                           >
-                            {statusList.map(s => (
-                              <option key={s} value={s}>{s}</option>
-                            ))}
-                          </select>
-                          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-current opacity-70">
-                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
+                            {formatarRefVenda(pedido)}
+                          </button>
+                        </td>
+                        <td className="px-6 py-4 text-xs">
+                          {pedido.data ? new Date(pedido.data).toLocaleDateString('pt-BR') : '---'}
+                        </td>
+                        <td className="px-6 py-4 font-medium text-slate-800">
+                          {pedido.clientes?.nome_razao || pedido.cliente || 'Sem Nome'}
+                        </td>
+                        <td className="px-6 py-4 text-slate-500 truncate max-w-[180px]" title={pedido.servico}>
+                          {pedido.servico || pedido.descricao || '---'}
+                        </td>
+                        <td className="px-6 py-4 font-semibold text-slate-700">
+                          {formatMoeda(parseValorNumerico(pedido.valor_total ?? pedido.valor))}
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="relative inline-block w-full max-w-[150px]">
+                            <select
+                              value={statusEfetivo}
+                              onChange={(e) => atualizarStatus(pedido.id, e.target.value)}
+                              className={`appearance-none w-full pl-3 pr-8 py-1.5 rounded-md text-[10px] uppercase tracking-wider font-bold border focus:outline-none focus:ring-1 cursor-pointer transition-colors
+                                ${statusEfetivo === 'Orçamento' ? 'bg-slate-100 text-slate-600 border-slate-200 focus:ring-slate-400' :
+                                  statusEfetivo === 'Aguardando Aprovação' ? 'bg-amber-100 text-amber-700 border-amber-200 focus:ring-amber-500' :
+                                  statusEfetivo === 'Pronto' ? 'bg-indigo-100 text-indigo-700 border-indigo-200 focus:ring-indigo-500' :
+                                  statusEfetivo === 'Entregue' ? 'bg-green-100 text-green-700 border-green-200 focus:ring-green-500' :
+                                  'bg-red-100 text-red-700 border-red-200 focus:ring-red-500'
+                                }`}
+                            >
+                              {statusList.map(s => (
+                                <option key={s} value={s}>{s}</option>
+                              ))}
+                            </select>
+                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-current opacity-70">
+                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="px-6 py-4 text-center relative">
-                        <button
-                          onClick={(e) => toggleMenu(e, pedido.id)}
-                          className={`p-2 rounded-lg transition-colors ${menuAbertoId === pedido.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
-                        >
-                          <MenuIcon />
-                        </button>
+                        </td>
+                        <td className="px-6 py-4 text-center relative">
+                          <button
+                            onClick={(e) => toggleMenu(e, pedido.id)}
+                            className={`p-2 rounded-lg transition-colors ${menuAbertoId === pedido.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
+                          >
+                            <MenuIcon />
+                          </button>
 
-                        {menuAbertoId === pedido.id && (
-                          <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
+                          {menuAbertoId === pedido.id && (
+                            <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
 
-                            <button
-                              onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }}
-                              className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
-                            >
-                              <EditIcon /> Visualizar / Editar
-                            </button>
+                              <button
+                                onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }}
+                                className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
+                              >
+                                <EditIcon /> Visualizar / Editar
+                              </button>
 
-                            <button
-                              onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }}
-                              className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
-                            >
-                              <PrintIcon /> Imprimir Orçamento
-                            </button>
+                              <button
+                                onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }}
+                                className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
+                              >
+                                <PrintIcon /> Imprimir Orçamento
+                              </button>
 
-                            <div className="h-px bg-slate-100 my-1 mx-3"></div>
+                              <div className="h-px bg-slate-100 my-1 mx-3"></div>
 
-                            <button
-                              onClick={() => { apagarPedido(pedido.id); setMenuAbertoId(null); }}
-                              className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
-                            >
-                              <TrashIcon /> Cancelar Venda
-                            </button>
+                              <button
+                                onClick={() => { apagarPedido(pedido.id); setMenuAbertoId(null); }}
+                                className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
+                              >
+                                <TrashIcon /> Cancelar Venda
+                              </button>
 
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
