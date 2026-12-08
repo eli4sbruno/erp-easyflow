@@ -38,8 +38,16 @@ const parseValorNumerico = (valor) => {
   return 0;
 };
 
+const normalizarStatus = (status) =>
+  (status || '').toString().trim().toLowerCase();
+
+const isStatusEfetivado = (status) => {
+  const st = normalizarStatus(status);
+  return st === 'entregue' || st === 'concluído' || st === 'concluido';
+};
+
 const obterStatusEfetivo = (pedido) => {
-  if (!pedido?.tem_os && (pedido?.status || '').toString().trim().toLowerCase() !== 'orçamento') {
+  if (!pedido?.tem_os && normalizarStatus(pedido?.status) !== 'orçamento') {
     return 'Entregue';
   }
   return pedido?.status || 'Orçamento';
@@ -163,7 +171,7 @@ export default function Vendas() {
 
   const atualizarStatus = async (id, novoStatus) => {
     const pedidoAtual = pedidos.find(p => p.id === id);
-    const statusAnterior = pedidoAtual?.status;
+    const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
 
     if (novoStatus === 'Cancelada') {
       await apagarPedido(id);
@@ -179,7 +187,8 @@ export default function Vendas() {
       return;
     }
 
-    if (statusAnterior === 'Orçamento' && novoStatus !== 'Orçamento') {
+    // Saída de estoque por venda ocorre somente na efetivação da venda
+    if (!isStatusEfetivado(statusAnterior) && isStatusEfetivado(novoStatus)) {
       const { data: itens } = await supabase
         .from('itens_venda')
         .select('id, produto_id, quantidade')
@@ -191,11 +200,11 @@ export default function Vendas() {
           const { error: erroBaixa } = await supabase.rpc('registrar_evento_estoque', {
             p_produto_id: item.produto_id,
             p_delta: -Math.abs(Number(item.quantidade)),
-            p_origem_tipo: 'VENDA',
+            p_origem_tipo: 'VENDA_REALIZADA',
             p_origem_id: String(id),
             p_deposito_id: null,
-            p_idempotency_key: `venda:${id}:item:${item.id}:baixa_aprovacao`,
-            p_observacao: `Saída referente à aprovação do pedido #${id}`,
+            p_idempotency_key: `venda:${id}:item:${item.id}:baixa`,
+            p_observacao: `Saída referente à efetivação da venda #${id}`,
           });
           if (erroBaixa) {
             alert(`Erro ao dar baixa no estoque: ${erroBaixa.message}`);
@@ -209,10 +218,10 @@ export default function Vendas() {
 
   const apagarPedido = async (id) => {
     const pedidoAtual = pedidos.find(p => p.id === id);
-    const statusAnterior = pedidoAtual?.status;
+    const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
 
     const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta venda?\n\nO status será alterado para 'Cancelada' e os itens vinculados serão estornados no estoque. O histórico financeiro será mantido por questões de auditoria."
+      "Deseja realmente CANCELAR esta venda?\n\nO status será alterado para 'Cancelada' e os itens vinculados serão estornados no estoque se já houver baixa. O histórico financeiro será mantido por questões de auditoria."
     );
 
     if (!confirmacao) return;
@@ -220,7 +229,7 @@ export default function Vendas() {
     setPedidos(prev => prev.filter(p => p.id !== id));
 
     try {
-      if (statusAnterior && statusAnterior !== 'Orçamento' && statusAnterior !== 'Cancelada') {
+      if (isStatusEfetivado(statusAnterior)) {
         await estornarItensVendaNoLedger(id, `Estorno por cancelamento da venda #${id}`);
       }
 
@@ -277,10 +286,7 @@ export default function Vendas() {
     .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
 
   const totalVendasConcluidas = pedidos
-    .filter(p => {
-      const st = obterStatusEfetivo(p).toLowerCase();
-      return st === 'pronto' || st === 'entregue' || st === 'concluído' || st === 'concluido';
-    })
+    .filter(p => isStatusEfetivado(obterStatusEfetivo(p)))
     .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
 
   return (

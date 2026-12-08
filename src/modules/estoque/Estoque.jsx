@@ -5,8 +5,9 @@ import ModalNovoItemEstoque from "./components/ModalNovoItemEstoque";
 import ModalMovimentacaoEstoque from "./components/ModalMovimentacaoEstoque";
 import ModalHistoricoProduto from "./components/ModalHistoricoProduto";
 import { ReposicaoTab } from "./components/ReposicaoTab";
+import GraficosEstoque from "./components/GraficosEstoque";
 
-// Ícones para o Menu Dropdown
+// Ícones
 const MenuIcon = () => (
   <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
     <path d="M12 10c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 12c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"></path>
@@ -32,9 +33,19 @@ const TrashIcon = () => (
     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
   </svg>
 );
+const SearchIcon = () => (
+  <svg className="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
+  </svg>
+);
+
+const formatMoeda = (v) =>
+  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(v || 0));
 
 export default function Estoque() {
-  const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao"
+  const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "graficos"
+  const [filtroStatus, setFiltroStatus] = useState("ativos"); // "ativos" | "inativos" | "todos"
+  const [busca, setBusca] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [isNovoItemOpen, setIsNovoItemOpen] = useState(false);
@@ -42,7 +53,6 @@ export default function Estoque() {
   const [isHistoricoOpen, setIsHistoricoOpen] = useState(false);
   const [produtoSelecionado, setProdutoSelecionado] = useState(null);
 
-  // Controle do Menu Dropdown
   const [menuAbertoId, setMenuAbertoId] = useState(null);
 
   const [itens, setItens] = useState([]);
@@ -51,11 +61,9 @@ export default function Estoque() {
 
   const fetchProdutos = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
-    // SOFT DELETE: Busca apenas itens ativos
     const { data, error } = await supabase
       .from("produtos")
       .select("*")
-      .eq("ativo", true)
       .order("nome", { ascending: true });
 
     if (!error) setItens(data || []);
@@ -74,7 +82,6 @@ export default function Estoque() {
     fetchProdutos();
   }, [fetchProdutos]);
 
-  // --- SUPABASE REALTIME: Atualiza automaticamente quando o banco mudar ---
   useEffect(() => {
     const channel = supabase
       .channel("estoque-realtime")
@@ -85,9 +92,6 @@ export default function Estoque() {
           if (payload.eventType === "UPDATE" && payload.new) {
             const atualizado = payload.new;
             setItens((prev) => {
-              if (!atualizado.ativo) {
-                return prev.filter((item) => item.id !== atualizado.id);
-              }
               const existe = prev.some((item) => item.id === atualizado.id);
               if (!existe) {
                 return [...prev, atualizado].sort((a, b) =>
@@ -107,16 +111,17 @@ export default function Estoque() {
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "movimentacoes_estoque" },
-        () => {
-          agendarSincronizacao();
-        }
+        agendarSincronizacao
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "estoque_ledger" },
+        agendarSincronizacao
       )
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "estoque_saldos" },
-        () => {
-          agendarSincronizacao();
-        }
+        agendarSincronizacao
       )
       .subscribe();
 
@@ -126,7 +131,6 @@ export default function Estoque() {
     };
   }, [agendarSincronizacao]);
 
-  // Fechar o menu ao clicar fora dele
   useEffect(() => {
     const handleClickFora = () => setMenuAbertoId(null);
     window.addEventListener("click", handleClickFora);
@@ -155,34 +159,31 @@ export default function Estoque() {
 
   const inativarProduto = async (produto) => {
     const confirmacao = window.confirm(
-      `Tem certeza que deseja inativar o item "${produto.nome}" do sistema?\nO estoque será zerado e ele não aparecerá mais em novas vendas.`
+      `Tem certeza que deseja inativar o item "${produto.nome}" do sistema?\nO estoque será zerado no ledger e ele não aparecerá mais em novas vendas.`
     );
     if (!confirmacao) return;
 
     const saldoAtual = Number(produto.quantidade_atual || 0);
 
     try {
-      // 1. Se houver saldo, registra a baixa via movimentação para a trigger zerar o estoque
       if (saldoAtual > 0) {
-        const { error: movError } = await supabase
-          .from("movimentacoes_estoque")
-          .insert([
-            {
-              produto_id: produto.id,
-              tipo_movimentacao: "AJUSTE_SAIDA",
-              quantidade: saldoAtual,
-              observacao: "Baixa de estoque (Item Inativado)",
-            },
-          ]);
+        const { error: ledgerError } = await supabase.rpc("registrar_evento_estoque", {
+          p_produto_id: produto.id,
+          p_delta: -Math.abs(saldoAtual),
+          p_origem_tipo: "INATIVACAO",
+          p_origem_id: null,
+          p_deposito_id: null,
+          p_idempotency_key: `inativacao:${produto.id}:${Date.now()}`,
+          p_observacao: "Baixa de estoque (Item Inativado)",
+        });
 
-        if (movError) {
-          console.error("Erro ao registrar baixa de estoque:", movError);
-          alert(`Erro ao dar baixa no estoque do item: ${movError.message}`);
+        if (ledgerError) {
+          console.error("Erro ao registrar baixa de estoque:", ledgerError);
+          alert(`Erro ao dar baixa no estoque do item: ${ledgerError.message}`);
           return;
         }
       }
 
-      // 2. Marca o produto como inativo sem sobrescrever quantidade_atual manualmente
       const { error: updateError } = await supabase
         .from("produtos")
         .update({ ativo: false })
@@ -208,16 +209,39 @@ export default function Estoque() {
     setMenuAbertoId(menuAbertoId === id ? null : id);
   };
 
-  const totalEstoqueBaixo = itens.filter(
-    (item) => item.categoria !== "Serviço" && item.quantidade_atual <= item.estoque_minimo
+  const itensAtivos = itens.filter((item) => item.ativo !== false);
+
+  const totalEstoqueBaixo = itensAtivos.filter(
+    (item) => item.categoria !== "Serviço" && Number(item.quantidade_atual || 0) <= Number(item.estoque_minimo || 0)
   ).length;
+
+  const itensFiltrados = itens.filter((item) => {
+    const isAtivo = item.ativo !== false;
+    if (filtroStatus === "ativos" && !isAtivo) return false;
+    if (filtroStatus === "inativos" && isAtivo) return false;
+
+    const q = busca.trim().toLowerCase();
+    if (!q) return true;
+
+    return (
+      (item.nome || "").toLowerCase().includes(q) ||
+      (item.codigo_interno || "").toLowerCase().includes(q) ||
+      (item.sku || "").toLowerCase().includes(q) ||
+      (item.codigo_barras || "").toLowerCase().includes(q) ||
+      (item.marca || "").toLowerCase().includes(q) ||
+      (item.categoria || "").toLowerCase().includes(q) ||
+      (item.subcategoria || "").toLowerCase().includes(q) ||
+      (item.fornecedor_principal || "").toLowerCase().includes(q) ||
+      (item.localizacao || "").toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="p-6 pb-32">
       <div className="flex justify-between items-center mb-6">
         <div>
           <h2 className="text-2xl font-bold text-[#0F4C81]">Controle de Estoque</h2>
-          <p className="text-slate-500">Gerencie seus materiais e produtos</p>
+          <p className="text-slate-500">Gerencie seus materiais, produtos e cadastro completo</p>
         </div>
 
         <button
@@ -238,8 +262,8 @@ export default function Estoque() {
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path></svg>
           </div>
           <div>
-            <p className="text-sm font-medium text-slate-500">Total de Itens</p>
-            <h3 className="text-2xl font-bold text-slate-800">{itens.length}</h3>
+            <p className="text-sm font-medium text-slate-500">Itens Ativos</p>
+            <h3 className="text-2xl font-bold text-slate-800">{itensAtivos.length}</h3>
           </div>
         </div>
 
@@ -260,8 +284,11 @@ export default function Estoque() {
           <div>
             <p className="text-sm font-medium text-slate-500">Custo Total em Estoque</p>
             <h3 className="text-2xl font-bold text-slate-800">
-              {new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-                itens.reduce((total, item) => total + item.quantidade_atual * (item.custo_medio || 0), 0)
+              {formatMoeda(
+                itensAtivos.reduce(
+                  (total, item) => total + Number(item.quantidade_atual || 0) * Number(item.custo_medio || 0),
+                  0
+                )
               )}
             </h3>
           </div>
@@ -298,113 +325,273 @@ export default function Estoque() {
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          onClick={() => setAbaAtiva("graficos")}
+          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+            abaAtiva === "graficos"
+              ? "border-[#0F4C81] text-[#0F4C81]"
+              : "border-transparent text-slate-500 hover:text-slate-700"
+          }`}
+        >
+          Gráficos
+        </button>
       </div>
 
-      {abaAtiva === "itens" ? (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
-          <table className="w-full text-left">
-            <thead className="bg-slate-50 border-b border-slate-200">
-              <tr>
-                <th className="p-4 font-semibold text-slate-600">Produto</th>
-                <th className="p-4 font-semibold text-slate-600">Categoria</th>
-                <th className="p-4 font-semibold text-slate-600 text-right">Saldo Atual</th>
-                <th className="p-4 font-semibold text-slate-600 text-center w-24">Ações</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {isLoading ? (
-                <tr>
-                  <td colSpan="4" className="p-8 text-center text-slate-500">Carregando estoque...</td>
-                </tr>
-              ) : itens.length === 0 ? (
-                <tr>
-                  <td colSpan="4" className="p-8 text-center text-slate-500">Nenhum item cadastrado no banco de dados.</td>
-                </tr>
-              ) : (
-                itens.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50 transition-colors">
-                    <td className="p-4 text-slate-800 font-medium">{item.nome}</td>
-                    <td className="p-4 text-slate-500 text-sm">
-                      <span className={`px-2 py-1 rounded text-xs font-semibold ${item.categoria === "Serviço" ? "bg-purple-100 text-purple-700" : "bg-slate-100 text-slate-700"}`}>
-                        {item.categoria}
-                      </span>
-                    </td>
-                    <td className="p-4 text-right">
-                      {item.categoria === "Serviço" ? (
-                        <span className="text-slate-400 text-sm">-</span>
-                      ) : (
-                        <div className="flex flex-col items-end">
-                          <span className={`font-bold ${item.quantidade_atual <= item.estoque_minimo ? "text-red-500" : "text-slate-800"}`}>
-                            {item.quantidade_atual} <span className="font-normal text-sm text-slate-500">{item.unidade_medida}</span>
-                          </span>
-                          {item.quantidade_atual <= item.estoque_minimo && (
-                            <span className="text-[10px] text-red-500 bg-red-50 px-2 py-0.5 rounded-full mt-1 font-bold uppercase tracking-wider">Estoque Baixo</span>
-                          )}
-                        </div>
-                      )}
-                    </td>
-                    <td className="p-4 text-center relative">
-                      <button
-                        type="button"
-                        onClick={(e) => toggleMenu(e, item.id)}
-                        className={`p-2 rounded-lg transition-colors ${menuAbertoId === item.id ? "bg-slate-200 text-[#0F4C81]" : "text-slate-400 hover:text-slate-600 hover:bg-slate-100"}`}
-                      >
-                        <MenuIcon />
-                      </button>
+      {abaAtiva === "itens" && (
+        <div className="space-y-4">
+          {/* Barra de Busca e Filtro de Status */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col sm:flex-row gap-3 justify-between items-center">
+            <div className="relative w-full sm:w-96">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                <SearchIcon />
+              </div>
+              <input
+                type="text"
+                value={busca}
+                onChange={(e) => setBusca(e.target.value)}
+                placeholder="Buscar por nome, código, SKU, EAN, marca ou local..."
+                className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+              />
+            </div>
 
-                      {menuAbertoId === item.id && (
-                        <div className="absolute right-12 top-1/2 -translate-y-1/2 w-44 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
-                          {item.categoria !== "Serviço" && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => { abrirMovimentacao(item); setMenuAbertoId(null); }}
-                                className="w-full text-left px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
-                              >
-                                <MoveIcon /> Mover ⇄
-                              </button>
-                              <div className="h-px bg-slate-100 my-1 mx-3"></div>
-                            </>
-                          )}
+            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg w-full sm:w-auto justify-center">
+              {[
+                { id: "ativos", label: "Ativos" },
+                { id: "inativos", label: "Inativos" },
+                { id: "todos", label: "Todos" },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setFiltroStatus(st.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    filtroStatus === st.id
+                      ? "bg-white text-[#0F4C81] shadow-sm"
+                      : "text-slate-600 hover:text-slate-800"
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => { abrirEdicao(item); setMenuAbertoId(null); }}
-                            className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
-                          >
-                            <EditIcon /> Editar Item
-                          </button>
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
+            <div className="overflow-x-auto overflow-y-visible">
+              <table className="w-full text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="p-4 font-semibold">Cód / SKU</th>
+                    <th className="p-4 font-semibold">Produto</th>
+                    <th className="p-4 font-semibold">Categoria</th>
+                    <th className="p-4 font-semibold">Localização</th>
+                    <th className="p-4 font-semibold text-right">Custo / Venda</th>
+                    <th className="p-4 font-semibold text-right">Saldo Atual</th>
+                    <th className="p-4 font-semibold text-center">Status</th>
+                    <th className="p-4 font-semibold text-center w-20">Ações</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {isLoading ? (
+                    <tr>
+                      <td colSpan="8" className="p-8 text-center text-slate-500">
+                        Carregando estoque...
+                      </td>
+                    </tr>
+                  ) : itensFiltrados.length === 0 ? (
+                    <tr>
+                      <td colSpan="8" className="p-8 text-center text-slate-500">
+                        Nenhum item encontrado para o filtro selecionado.
+                      </td>
+                    </tr>
+                  ) : (
+                    itensFiltrados.map((item) => {
+                      const isAtivo = item.ativo !== false;
+                      const isBaixo =
+                        item.categoria !== "Serviço" &&
+                        Number(item.quantidade_atual || 0) <= Number(item.estoque_minimo || 0);
 
-                          {item.categoria !== "Serviço" && (
+                      return (
+                        <tr
+                          key={item.id}
+                          className={`hover:bg-slate-50 transition-colors ${
+                            !isAtivo ? "opacity-60 bg-slate-50/40" : ""
+                          }`}
+                        >
+                          <td className="p-4 font-mono text-xs text-slate-600">
+                            <div className="font-bold text-[#0F4C81]">
+                              {item.codigo_interno || "—"}
+                            </div>
+                            {item.sku && (
+                              <div className="text-[11px] text-slate-400">SKU: {item.sku}</div>
+                            )}
+                          </td>
+
+                          <td className="p-4">
+                            <div className="text-slate-800 font-medium">{item.nome}</div>
+                            <div className="text-xs text-slate-400 flex flex-wrap gap-2 mt-0.5">
+                              {item.marca && <span>Marca: {item.marca}</span>}
+                              {item.fornecedor_principal && (
+                                <span>• Forn.: {item.fornecedor_principal}</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="p-4 text-slate-500 text-xs">
+                            <span
+                              className={`px-2 py-1 rounded font-semibold ${
+                                item.categoria === "Serviço"
+                                  ? "bg-purple-100 text-purple-700"
+                                  : "bg-slate-100 text-slate-700"
+                              }`}
+                            >
+                              {item.categoria}
+                            </span>
+                            {item.subcategoria && (
+                              <div className="text-[11px] text-slate-400 mt-1">
+                                {item.subcategoria}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="p-4 text-xs text-slate-600">
+                            {item.localizacao || <span className="text-slate-300">—</span>}
+                          </td>
+
+                          <td className="p-4 text-right text-xs">
+                            <div className="text-slate-500">
+                              Custo: {formatMoeda(item.custo_medio)}
+                            </div>
+                            <div className="font-bold text-[#1B9C85]">
+                              Venda: {formatMoeda(item.preco_venda)}
+                            </div>
+                          </td>
+
+                          <td className="p-4 text-right">
+                            {item.categoria === "Serviço" ? (
+                              <span className="text-slate-400 text-sm">-</span>
+                            ) : (
+                              <div className="flex flex-col items-end">
+                                <span
+                                  className={`font-bold ${
+                                    isBaixo && isAtivo ? "text-red-500" : "text-slate-800"
+                                  }`}
+                                >
+                                  {item.quantidade_atual}{" "}
+                                  <span className="font-normal text-xs text-slate-500">
+                                    {item.unidade_medida}
+                                  </span>
+                                </span>
+                                {isBaixo && isAtivo && (
+                                  <span className="text-[10px] text-red-500 bg-red-50 px-2 py-0.5 rounded-full mt-1 font-bold uppercase tracking-wider">
+                                    Estoque Baixo
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="p-4 text-center">
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                                isAtivo
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : "bg-slate-200 text-slate-600"
+                              }`}
+                            >
+                              {isAtivo ? "Ativo" : "Inativo"}
+                            </span>
+                          </td>
+
+                          <td className="p-4 text-center relative">
                             <button
                               type="button"
-                              onClick={() => { abrirHistorico(item); setMenuAbertoId(null); }}
-                              className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-indigo-600 flex items-center gap-3 transition-colors"
+                              onClick={(e) => toggleMenu(e, item.id)}
+                              className={`p-2 rounded-lg transition-colors ${
+                                menuAbertoId === item.id
+                                  ? "bg-slate-200 text-[#0F4C81]"
+                                  : "text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+                              }`}
                             >
-                              <HistoryIcon /> Ver Extrato
+                              <MenuIcon />
                             </button>
-                          )}
 
-                          <div className="h-px bg-slate-100 my-1 mx-3"></div>
+                            {menuAbertoId === item.id && (
+                              <div className="absolute right-12 top-1/2 -translate-y-1/2 w-44 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
+                                {item.categoria !== "Serviço" && isAtivo && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        abrirMovimentacao(item);
+                                        setMenuAbertoId(null);
+                                      }}
+                                      className="w-full text-left px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
+                                    >
+                                      <MoveIcon /> Mover ⇄
+                                    </button>
+                                    <div className="h-px bg-slate-100 my-1 mx-3"></div>
+                                  </>
+                                )}
 
-                          <button
-                            type="button"
-                            onClick={() => inativarProduto(item)}
-                            className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
-                          >
-                            <TrashIcon /> Inativar Item
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    abrirEdicao(item);
+                                    setMenuAbertoId(null);
+                                  }}
+                                  className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
+                                >
+                                  <EditIcon /> Editar Item
+                                </button>
+
+                                {item.categoria !== "Serviço" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      abrirHistorico(item);
+                                      setMenuAbertoId(null);
+                                    }}
+                                    className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-indigo-600 flex items-center gap-3 transition-colors"
+                                  >
+                                    <HistoryIcon /> Ver Extrato
+                                  </button>
+                                )}
+
+                                {isAtivo && (
+                                  <>
+                                    <div className="h-px bg-slate-100 my-1 mx-3"></div>
+                                    <button
+                                      type="button"
+                                      onClick={() => inativarProduto(item)}
+                                      className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
+                                    >
+                                      <TrashIcon /> Inativar Item
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      ) : (
+      )}
+
+      {abaAtiva === "reposicao" && (
         <ReposicaoTab refreshKey={refreshKey} onMoverProduto={abrirMovimentacao} />
+      )}
+
+      {abaAtiva === "graficos" && (
+        <GraficosEstoque produtos={itensAtivos} refreshKey={refreshKey} />
       )}
 
       {/* Modais */}
