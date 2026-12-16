@@ -6,6 +6,7 @@ import ModalMovimentacaoEstoque from "./components/ModalMovimentacaoEstoque";
 import ModalHistoricoProduto from "./components/ModalHistoricoProduto";
 import { ReposicaoTab } from "./components/ReposicaoTab";
 import GraficosEstoque from "./components/GraficosEstoque";
+import { HistoricoMovimentacoesTab } from "./components/HistoricoMovimentacoesTab";
 
 // Ícones
 const MenuIcon = () => (
@@ -43,7 +44,7 @@ const formatMoeda = (v) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(v || 0));
 
 export default function Estoque() {
-  const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "graficos"
+  const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "movimentacoes" | "graficos"
   const [filtroStatus, setFiltroStatus] = useState("ativos"); // "ativos" | "inativos" | "todos"
   const [busca, setBusca] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
@@ -296,11 +297,11 @@ export default function Estoque() {
       </div>
 
       {/* Navegação por Abas */}
-      <div className="flex gap-2 mb-6 border-b border-slate-200">
+      <div className="flex gap-2 mb-6 border-b border-slate-200 overflow-x-auto">
         <button
           type="button"
           onClick={() => setAbaAtiva("itens")}
-          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
             abaAtiva === "itens"
               ? "border-[#0F4C81] text-[#0F4C81]"
               : "border-transparent text-slate-500 hover:text-slate-700"
@@ -312,7 +313,7 @@ export default function Estoque() {
         <button
           type="button"
           onClick={() => setAbaAtiva("reposicao")}
-          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 ${
+          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap ${
             abaAtiva === "reposicao"
               ? "border-[#0F4C81] text-[#0F4C81]"
               : "border-transparent text-slate-500 hover:text-slate-700"
@@ -328,8 +329,20 @@ export default function Estoque() {
 
         <button
           type="button"
+          onClick={() => setAbaAtiva("movimentacoes")}
+          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
+            abaAtiva === "movimentacoes"
+              ? "border-[#0F4C81] text-[#0F4C81]"
+              : "border-transparent text-slate-500 hover:text-slate-700"
+          }`}
+        >
+          Movimentações
+        </button>
+
+        <button
+          type="button"
           onClick={() => setAbaAtiva("graficos")}
-          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors ${
+          className={`px-4 py-2.5 text-sm font-semibold border-b-2 transition-colors whitespace-nowrap ${
             abaAtiva === "graficos"
               ? "border-[#0F4C81] text-[#0F4C81]"
               : "border-transparent text-slate-500 hover:text-slate-700"
@@ -588,6 +601,10 @@ export default function Estoque() {
 
       {abaAtiva === "reposicao" && (
         <ReposicaoTab refreshKey={refreshKey} onMoverProduto={abrirMovimentacao} />
+      )}
+
+      {abaAtiva === "movimentacoes" && (
+        <HistoricoMovimentacoesTab produtos={itens} refreshKey={refreshKey} />
       )}
 
       {abaAtiva === "graficos" && (
