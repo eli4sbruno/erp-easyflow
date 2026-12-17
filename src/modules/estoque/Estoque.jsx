@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovoItemEstoque from "./components/ModalNovoItemEstoque";
 import ModalMovimentacaoEstoque from "./components/ModalMovimentacaoEstoque";
@@ -43,6 +43,17 @@ const SearchIcon = () => (
 const formatMoeda = (v) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(v || 0));
 
+const formatQtd = (v) =>
+  Number(Number(v || 0).toFixed(3)).toLocaleString("pt-BR");
+
+const ORIGENS_PERDA_AJUSTE = new Set([
+  "PERDA_AVARIA",
+  "AJUSTE_NEGATIVO",
+  "AJUSTE_SAIDA",
+  "AJUSTE_POSITIVO",
+  "INVENTARIO",
+]);
+
 export default function Estoque() {
   const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "movimentacoes" | "graficos"
   const [filtroStatus, setFiltroStatus] = useState("ativos"); // "ativos" | "inativos" | "todos"
@@ -57,20 +68,75 @@ export default function Estoque() {
   const [menuAbertoId, setMenuAbertoId] = useState(null);
 
   const [itens, setItens] = useState([]);
+  const [resumoMes, setResumoMes] = useState({
+    entradas: 0,
+    saidas: 0,
+    valorPerdasAjustes: 0,
+  });
   const [isLoading, setIsLoading] = useState(true);
   const syncTimeoutRef = useRef(null);
 
-  const fetchProdutos = useCallback(async ({ silencioso = false } = {}) => {
-    if (!silencioso) setIsLoading(true);
-    const { data, error } = await supabase
-      .from("produtos")
-      .select("*")
-      .order("nome", { ascending: true });
+  const carregarIndicadoresMes = useCallback(async (listaProdutos = []) => {
+    const agora = new Date();
+    const inicioMesIso = new Date(agora.getFullYear(), agora.getMonth(), 1).toISOString();
 
-    if (!error) setItens(data || []);
-    if (!silencioso) setIsLoading(false);
-    setRefreshKey((prev) => prev + 1);
+    const { data: ledgerMes, error } = await supabase
+      .from("estoque_ledger")
+      .select("produto_id, delta, origem_tipo, custo_total, custo_unitario")
+      .gte("created_at", inicioMesIso);
+
+    if (error) {
+      console.error("Erro ao carregar indicadores do mês:", error);
+      return;
+    }
+
+    const custoPorProduto = new Map(
+      (listaProdutos || []).map((p) => [String(p.id), Number(p.custo_medio || 0)])
+    );
+
+    let entradas = 0;
+    let saidas = 0;
+    let valorPerdasAjustes = 0;
+
+    for (const ev of ledgerMes || []) {
+      const delta = Number(ev.delta || 0);
+      if (delta > 0) entradas += delta;
+      if (delta < 0) saidas += Math.abs(delta);
+
+      if (ORIGENS_PERDA_AJUSTE.has(ev.origem_tipo)) {
+        const custoUnit =
+          Number(ev.custo_unitario) > 0
+            ? Number(ev.custo_unitario)
+            : custoPorProduto.get(String(ev.produto_id)) || 0;
+        const impacto =
+          Number(ev.custo_total) > 0
+            ? Number(ev.custo_total)
+            : Math.abs(delta) * custoUnit;
+        valorPerdasAjustes += impacto;
+      }
+    }
+
+    setResumoMes({ entradas, saidas, valorPerdasAjustes });
   }, []);
+
+  const fetchProdutos = useCallback(
+    async ({ silencioso = false } = {}) => {
+      if (!silencioso) setIsLoading(true);
+      const { data, error } = await supabase
+        .from("produtos")
+        .select("*")
+        .order("nome", { ascending: true });
+
+      if (!error) {
+        const lista = data || [];
+        setItens(lista);
+        await carregarIndicadoresMes(lista);
+      }
+      if (!silencioso) setIsLoading(false);
+      setRefreshKey((prev) => prev + 1);
+    },
+    [carregarIndicadoresMes]
+  );
 
   const agendarSincronizacao = useCallback(() => {
     if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
@@ -94,14 +160,15 @@ export default function Estoque() {
             const atualizado = payload.new;
             setItens((prev) => {
               const existe = prev.some((item) => item.id === atualizado.id);
-              if (!existe) {
-                return [...prev, atualizado].sort((a, b) =>
-                  (a.nome || "").localeCompare(b.nome || "")
-                );
-              }
-              return prev.map((item) =>
-                item.id === atualizado.id ? { ...item, ...atualizado } : item
-              );
+              const proximaLista = !existe
+                ? [...prev, atualizado].sort((a, b) =>
+                    (a.nome || "").localeCompare(b.nome || "")
+                  )
+                : prev.map((item) =>
+                    item.id === atualizado.id ? { ...item, ...atualizado } : item
+                  );
+              carregarIndicadoresMes(proximaLista);
+              return proximaLista;
             });
             setRefreshKey((prev) => prev + 1);
           } else {
@@ -130,7 +197,7 @@ export default function Estoque() {
       if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
       supabase.removeChannel(channel);
     };
-  }, [agendarSincronizacao]);
+  }, [agendarSincronizacao, carregarIndicadoresMes]);
 
   useEffect(() => {
     const handleClickFora = () => setMenuAbertoId(null);
@@ -210,11 +277,33 @@ export default function Estoque() {
     setMenuAbertoId(menuAbertoId === id ? null : id);
   };
 
-  const itensAtivos = itens.filter((item) => item.ativo !== false);
+  const itensAtivos = useMemo(
+    () => itens.filter((item) => item.ativo !== false),
+    [itens]
+  );
 
-  const totalEstoqueBaixo = itensAtivos.filter(
-    (item) => item.categoria !== "Serviço" && Number(item.quantidade_atual || 0) <= Number(item.estoque_minimo || 0)
-  ).length;
+  const totalInativos = useMemo(
+    () => itens.filter((item) => item.ativo === false).length,
+    [itens]
+  );
+
+  const totalSemEstoque = useMemo(
+    () =>
+      itensAtivos.filter(
+        (item) => item.categoria !== "Serviço" && Number(item.quantidade_atual || 0) <= 0
+      ).length,
+    [itensAtivos]
+  );
+
+  const totalEstoqueBaixo = useMemo(
+    () =>
+      itensAtivos.filter(
+        (item) =>
+          item.categoria !== "Serviço" &&
+          Number(item.quantidade_atual || 0) <= Number(item.estoque_minimo || 0)
+      ).length,
+    [itensAtivos]
+  );
 
   const itensFiltrados = itens.filter((item) => {
     const isAtivo = item.ativo !== false;
@@ -257,7 +346,7 @@ export default function Estoque() {
       </div>
 
       {/* Dashboard de Resumo */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-4">
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 flex items-center gap-4 hover:shadow-md transition-shadow">
           <div className="w-12 h-12 rounded-full bg-blue-50 text-[#0F4C81] flex items-center justify-center shrink-0">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"></path></svg>
@@ -293,6 +382,37 @@ export default function Estoque() {
               )}
             </h3>
           </div>
+        </div>
+      </div>
+
+      {/* Faixa Compacta de Indicadores Rápidos */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-500">Sem estoque</span>
+          <span className={`text-sm font-bold ${totalSemEstoque > 0 ? "text-red-600" : "text-slate-700"}`}>
+            {totalSemEstoque}
+          </span>
+        </div>
+
+        <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex items-center justify-between">
+          <span className="text-xs font-medium text-slate-500">Inativos</span>
+          <span className="text-sm font-bold text-slate-700">{totalInativos}</span>
+        </div>
+
+        <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-500">Ent. / Saí. mês</span>
+          <span className="text-xs font-bold whitespace-nowrap">
+            <span className="text-emerald-600">+{formatQtd(resumoMes.entradas)}</span>
+            <span className="text-slate-400 mx-1">/</span>
+            <span className="text-orange-600">-{formatQtd(resumoMes.saidas)}</span>
+          </span>
+        </div>
+
+        <div className="bg-white rounded-lg border border-slate-200 px-4 py-2.5 flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-500">Perdas e ajustes</span>
+          <span className="text-xs font-bold text-amber-700 whitespace-nowrap">
+            {formatMoeda(resumoMes.valorPerdasAjustes)}
+          </span>
         </div>
       </div>
 
