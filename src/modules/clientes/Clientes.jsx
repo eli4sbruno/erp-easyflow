@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { supabase } from "@/supabaseClient";
 import ModalNovoCliente from "@/modules/clientes/components/ModalNovoCliente";
@@ -15,37 +15,125 @@ const MenuIcon = () => <svg className="w-5 h-5" fill="currentColor" viewBox="0 0
 const ProfileIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 
+const FUNIL = [
+  'Prospecção',
+  'Qualificação',
+  'Diagnóstico',
+  'Proposta',
+  'Em Negociação',
+  'Aguardando Aprovação',
+  'Fechado',
+];
+
+const ESTAGIOS_QUENTES = new Set([
+  'Proposta',
+  'Em Negociação',
+  'Aguardando Aprovação',
+]);
+
+const calcularTemperaturaCliente = (cliente, clientesComVendaRecente = new Set()) => {
+  const estagio = cliente?.estagio_funil || 'Prospecção';
+  if (ESTAGIOS_QUENTES.has(estagio)) {
+    return 'Quente';
+  }
+  if (clientesComVendaRecente.has(String(cliente?.id))) {
+    return 'Quente';
+  }
+  return cliente?.status_temperatura || 'Frio';
+};
+
 export default function Clientes() {
-  const [viewMode, setViewMode] = useState('tabela'); 
+  const [viewMode, setViewMode] = useState('tabela');
   const [clienteAtivo, setClienteAtivo] = useState(null);
-  const [clienteParaEditar, setClienteParaEditar] = useState(null); 
+  const [clienteParaEditar, setClienteParaEditar] = useState(null);
   const [isNovoClienteOpen, setIsNovoClienteOpen] = useState(false);
   const [clientes, setClientes] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
-  
+  const [filtroTemperatura, setFiltroTemperatura] = useState('todos'); // "todos" | "Quente" | "Morno" | "Frio"
+  const [filtroEstagio, setFiltroEstagio] = useState('todos');
+
   const [menuAbertoId, setMenuAbertoId] = useState(null);
+  const syncTimeoutRef = useRef(null);
 
-  const funil = ['Prospecção', 'Qualificação', 'Diagnóstico', 'Proposta', 'Em Negociação', 'Aguardando Aprovação', 'Fechado'];
+  const fetchClientes = useCallback(async ({ silencioso = false } = {}) => {
+    if (!silencioso) setIsLoading(true);
 
-  const fetchClientes = async () => {
-    setIsLoading(true);
-    // Busca apenas clientes ativos (Soft Delete)
-    const { data, error } = await supabase.from('clientes').select('*').eq('ativo', true).order('created_at', { ascending: false });
+    const limite30DiasIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+
+    const [{ data, error }, { data: vendasRecentes }] = await Promise.all([
+      supabase
+        .from('clientes')
+        .select('*')
+        .eq('ativo', true)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('vendas')
+        .select('cliente_id, status, created_at')
+        .gte('created_at', limite30DiasIso)
+        .not('cliente_id', 'is', null),
+    ]);
+
     if (error) {
       console.error("Erro ao buscar clientes:", error);
     } else {
-      setClientes(data.map(c => ({ 
-        ...c, 
-        estagio_funil: c.estagio_funil || 'Prospecção', 
-        status_temperatura: c.status_temperatura || 'Frio', 
-        tags: c.tags || [] 
-      })));
-    }
-    setIsLoading(false);
-  };
+      const clientesComVendaRecente = new Set(
+        (vendasRecentes || [])
+          .filter((v) => String(v.status || '').toLowerCase() !== 'cancelada')
+          .map((v) => String(v.cliente_id))
+      );
 
-  useEffect(() => { fetchClientes(); }, []);
+      setClientes(
+        (data || []).map((c) => {
+          const estagio_funil = c.estagio_funil || 'Prospecção';
+          const status_temperatura = calcularTemperaturaCliente(
+            { ...c, estagio_funil },
+            clientesComVendaRecente
+          );
+          return {
+            ...c,
+            estagio_funil,
+            status_temperatura,
+            tags: c.tags || [],
+          };
+        })
+      );
+    }
+
+    if (!silencioso) setIsLoading(false);
+  }, []);
+
+  const agendarSincronizacao = useCallback(() => {
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+    syncTimeoutRef.current = setTimeout(() => {
+      fetchClientes({ silencioso: true });
+    }, 250);
+  }, [fetchClientes]);
+
+  useEffect(() => {
+    fetchClientes();
+  }, [fetchClientes]);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel('clientes-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'clientes' },
+        agendarSincronizacao
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'vendas' },
+        agendarSincronizacao
+      )
+      .subscribe();
+
+    return () => {
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [agendarSincronizacao]);
 
   useEffect(() => {
     const handleClickFora = () => setMenuAbertoId(null);
@@ -53,61 +141,117 @@ export default function Clientes() {
     return () => window.removeEventListener('click', handleClickFora);
   }, []);
 
+  const aplicarMudancaEstagio = async (clienteId, novoEstagio) => {
+    const anterior = clientes;
+    const novaTemperatura = ESTAGIOS_QUENTES.has(novoEstagio) ? 'Quente' : undefined;
+
+    const itensAtualizados = clientes.map((c) =>
+      c.id.toString() === clienteId.toString()
+        ? {
+            ...c,
+            estagio_funil: novoEstagio,
+            ...(novaTemperatura ? { status_temperatura: novaTemperatura } : {}),
+          }
+        : c
+    );
+    setClientes(itensAtualizados);
+
+    const payloadUpdate = {
+      estagio_funil: novoEstagio,
+      ...(novaTemperatura ? { status_temperatura: novaTemperatura } : {}),
+    };
+
+    const { error } = await supabase
+      .from('clientes')
+      .update(payloadUpdate)
+      .eq('id', clienteId);
+
+    if (error) {
+      console.error("Erro ao atualizar estágio:", error);
+      alert(`Erro ao atualizar estágio: ${error.message}`);
+      setClientes(anterior);
+    }
+  };
+
   const onDragEnd = async (result) => {
     if (!result.destination) return;
     const { draggableId, destination } = result;
-    
-    // Atualização otimista
-    const itensAtualizados = [...clientes];
-    const clienteIndex = itensAtualizados.findIndex(c => c.id.toString() === draggableId);
-    
-    if (clienteIndex !== -1) {
-      itensAtualizados[clienteIndex] = { 
-        ...itensAtualizados[clienteIndex], 
-        estagio_funil: destination.droppableId 
-      };
-      setClientes(itensAtualizados);
-    }
-
-    await supabase.from('clientes').update({ estagio_funil: destination.droppableId }).eq('id', draggableId);
+    await aplicarMudancaEstagio(draggableId, destination.droppableId);
   };
 
   const atualizarEstagio = async (clienteId, novoEstagio) => {
-    setClientes(clientes.map(c => c.id === clienteId ? { ...c, estagio_funil: novoEstagio } : c));
-    const { error } = await supabase.from('clientes').update({ estagio_funil: novoEstagio }).eq('id', clienteId);
-    if (error) console.error("Erro ao atualizar estágio", error);
+    await aplicarMudancaEstagio(clienteId, novoEstagio);
   };
 
-  // Função de Inativar (Soft Delete)
+  // Inativar (Soft Delete) preservando histórico comercial e financeiro
   const inativarCliente = async (clienteId) => {
-    const confirmacao = window.confirm("Deseja realmente inativar este cliente? O histórico de vendas será mantido.");
+    const confirmacao = window.confirm(
+      "Deseja realmente inativar este cliente? O histórico de vendas será mantido."
+    );
     if (!confirmacao) return;
 
-    // Atualização otimista na tela (remove da lista)
-    setClientes(clientes.filter(c => c.id !== clienteId));
+    const anterior = clientes;
+    setClientes((prev) => prev.filter((c) => c.id !== clienteId));
 
-    // Atualiza no banco
-    const { error } = await supabase.from('clientes').update({ ativo: false }).eq('id', clienteId);
+    const { error } = await supabase
+      .from('clientes')
+      .update({ ativo: false })
+      .eq('id', clienteId);
+
     if (error) {
       console.error("Erro ao inativar", error);
-      fetchClientes(); // reverte em caso de erro
+      alert(`Erro ao inativar cliente: ${error.message}`);
+      setClientes(anterior);
     }
   };
 
-  const clientesFiltrados = clientes.filter(c => {
-    const termo = searchTerm.toLowerCase();
-    const nomeBusca = (c.nome_razao || '').toLowerCase();
-    const emailBusca = (c.email || '').toLowerCase();
-    const docBusca = (c.documento || '').toLowerCase();
-    const tagsBusca = (c.tags || []).join(' ').toLowerCase();
+  const indicadores = useMemo(() => {
+    const total = clientes.length;
+    const quentes = clientes.filter((c) => c.status_temperatura === 'Quente').length;
+    const comWhatsapp = clientes.filter((c) => {
+      const digitos = (c.telefone || '').replace(/\D/g, '');
+      return digitos.length >= 10;
+    }).length;
+    const fechados = clientes.filter((c) => c.estagio_funil === 'Fechado').length;
 
-    return nomeBusca.includes(termo) || emailBusca.includes(termo) || docBusca.includes(termo) || tagsBusca.includes(termo);
-  });
+    return { total, quentes, comWhatsapp, fechados };
+  }, [clientes]);
 
-  const getStatusColor = (status) => ({ 'Quente': 'bg-green-500', 'Morno': 'bg-yellow-500', 'Frio': 'bg-blue-400' }[status] || 'bg-slate-300');
-  
-  const abrirWhatsApp = (tel) => tel && window.open(`https://wa.me/55${tel.replace(/\D/g, '')}`, '_blank');
-  
+  const clientesFiltrados = useMemo(() => {
+    const termo = searchTerm.trim().toLowerCase();
+
+    return clientes.filter((c) => {
+      if (filtroTemperatura !== 'todos' && c.status_temperatura !== filtroTemperatura) {
+        return false;
+      }
+      if (filtroEstagio !== 'todos' && c.estagio_funil !== filtroEstagio) {
+        return false;
+      }
+
+      if (!termo) return true;
+      const nomeBusca = (c.nome_razao || '').toLowerCase();
+      const emailBusca = (c.email || '').toLowerCase();
+      const telBusca = (c.telefone || '').toLowerCase();
+      const docBusca = (c.documento || '').toLowerCase();
+      const tagsBusca = (c.tags || []).join(' ').toLowerCase();
+
+      return (
+        nomeBusca.includes(termo) ||
+        emailBusca.includes(termo) ||
+        telBusca.includes(termo) ||
+        docBusca.includes(termo) ||
+        tagsBusca.includes(termo)
+      );
+    });
+  }, [clientes, searchTerm, filtroTemperatura, filtroEstagio]);
+
+  const getStatusColor = (status) =>
+    ({ Quente: 'bg-green-500', Morno: 'bg-yellow-500', Frio: 'bg-blue-400' }[status] ||
+    'bg-slate-300');
+
+  const abrirWhatsApp = (tel) =>
+    tel && window.open(`https://wa.me/55${tel.replace(/\D/g, '')}`, '_blank');
+
   const abrirEdicao = (cliente) => {
     setClienteParaEditar(cliente);
     setIsNovoClienteOpen(true);
@@ -123,16 +267,19 @@ export default function Clientes() {
     setMenuAbertoId(menuAbertoId === id ? null : id);
   };
 
+  const estagiosVisiveis =
+    filtroEstagio === 'todos' ? FUNIL : FUNIL.filter((e) => e === filtroEstagio);
+
   return (
     <div className="space-y-6 animate-fade-in relative z-0 pb-32">
-      
       {/* CABEÇALHO */}
       <div className="flex justify-between items-center">
         <div>
           <h2 className="text-2xl font-bold text-[#0F4C81]">Gestão de Clientes (CRM)</h2>
           <p className="text-sm text-slate-500">Base completa de contatos e histórico de relacionamento.</p>
         </div>
-        <button 
+        <button
+          type="button"
           onClick={abrirNovoCliente}
           className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group shrink-0"
           title="Novo Cliente"
@@ -141,25 +288,100 @@ export default function Clientes() {
         </button>
       </div>
 
+      {/* INDICADORES RÁPIDOS */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase">Clientes Ativos</p>
+          <p className="text-2xl font-bold text-[#0F4C81] mt-1">{indicadores.total}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase">Leads Quentes</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-1">{indicadores.quentes}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase">Com WhatsApp</p>
+          <p className="text-2xl font-bold text-slate-800 mt-1">{indicadores.comWhatsapp}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+          <p className="text-xs font-semibold text-slate-500 uppercase">Fechados no Funil</p>
+          <p className="text-2xl font-bold text-[#1B9C85] mt-1">{indicadores.fechados}</p>
+        </div>
+      </div>
+
       {/* BARRA DE PESQUISA E FILTROS */}
-      <div className="flex flex-col sm:flex-row justify-between gap-4 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+      <div className="flex flex-col lg:flex-row justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="relative flex-1">
           <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400"><SearchIcon /></div>
-          <input type="text" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} placeholder="Pesquisar cliente, documento ou tag..." className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]" />
+          <input
+            type="text"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Pesquisar cliente, documento, telefone ou tag..."
+            className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+          />
         </div>
-        <div className="flex bg-slate-100 p-1 rounded-lg shrink-0">
-          <button onClick={() => setViewMode('tabela')} className={`flex items-center gap-2 px-4 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'tabela' ? 'bg-white text-[#0F4C81] shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
-            <TableIcon /> Lista
-          </button>
-          <button onClick={() => setViewMode('kanban')} className={`flex items-center gap-2 px-4 py-1.5 text-sm font-medium rounded-md transition-all ${viewMode === 'kanban' ? 'bg-white text-[#0F4C81] shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>
-            <KanbanIcon /> Funil
-          </button>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
+            {[
+              { id: 'todos', label: 'Todos' },
+              { id: 'Quente', label: 'Quente' },
+              { id: 'Morno', label: 'Morno' },
+              { id: 'Frio', label: 'Frio' },
+            ].map((temp) => (
+              <button
+                key={temp.id}
+                type="button"
+                onClick={() => setFiltroTemperatura(temp.id)}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  filtroTemperatura === temp.id
+                    ? 'bg-white text-[#0F4C81] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                {temp.label}
+              </button>
+            ))}
+          </div>
+
+          <select
+            value={filtroEstagio}
+            onChange={(e) => setFiltroEstagio(e.target.value)}
+            className="border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white focus:outline-none focus:border-[#0F4C81]"
+          >
+            <option value="todos">Todos os estágios</option>
+            {FUNIL.map((estagio) => (
+              <option key={estagio} value={estagio}>
+                {estagio}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex bg-slate-100 p-1 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('tabela')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 text-sm font-medium rounded-md transition-all ${
+                viewMode === 'tabela' ? 'bg-white text-[#0F4C81] shadow-sm' : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <TableIcon /> Lista
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('kanban')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 text-sm font-medium rounded-md transition-all ${
+                viewMode === 'kanban' ? 'bg-white text-[#0F4C81] shadow-sm' : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              <KanbanIcon /> Funil
+            </button>
+          </div>
         </div>
       </div>
 
       {/* RENDERIZAÇÃO DA VISUALIZAÇÃO */}
       {viewMode === 'tabela' ? (
-        
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
           <div className="overflow-x-auto overflow-y-visible pb-12">
             <table className="w-full text-left text-sm text-slate-600">
@@ -183,7 +405,7 @@ export default function Clientes() {
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
                           <div title={`Temperatura: ${c.status_temperatura}`} className={`w-2.5 h-2.5 rounded-full shrink-0 ${getStatusColor(c.status_temperatura)}`} />
-                          <span 
+                          <span
                             className="font-semibold text-slate-800 cursor-pointer hover:text-[#0F4C81] transition-colors"
                             onClick={() => setClienteAtivo(c)}
                           >
@@ -202,7 +424,7 @@ export default function Clientes() {
                             onChange={(e) => atualizarEstagio(c.id, e.target.value)}
                             className="appearance-none w-full pl-3 pr-8 py-1 bg-blue-50 text-blue-700 rounded-md text-xs font-medium border border-blue-100 focus:outline-none focus:ring-1 focus:ring-[#0F4C81] cursor-pointer transition-colors hover:bg-blue-100"
                           >
-                            {funil.map(f => (
+                            {FUNIL.map((f) => (
                               <option key={f} value={f}>{f}</option>
                             ))}
                           </select>
@@ -212,14 +434,15 @@ export default function Clientes() {
                         </div>
                       </td>
                       <td className="px-6 py-4 flex flex-wrap gap-1">
-                        {c.tags && c.tags.length > 0 ? c.tags.map(tag => (
+                        {c.tags && c.tags.length > 0 ? c.tags.map((tag) => (
                           <span key={tag} className="px-2 py-0.5 bg-slate-100 border border-slate-200 text-slate-600 rounded text-[10px] font-bold uppercase">
                             {tag}
                           </span>
                         )) : <span className="text-xs text-slate-400">-</span>}
                       </td>
                       <td className="px-6 py-4 text-center relative">
-                        <button 
+                        <button
+                          type="button"
                           onClick={(e) => toggleMenu(e, c.id)}
                           className={`p-2 rounded-lg transition-colors ${menuAbertoId === c.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
                         >
@@ -228,35 +451,37 @@ export default function Clientes() {
 
                         {menuAbertoId === c.id && (
                           <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
-                            <button 
-                              onClick={() => { setClienteAtivo(c); setMenuAbertoId(null); }} 
+                            <button
+                              type="button"
+                              onClick={() => { setClienteAtivo(c); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                             >
                               <ProfileIcon /> Ver Perfil
                             </button>
-                            
+
                             {c.telefone && c.telefone !== 'Sem telefone' && (
-                              <button 
-                                onClick={() => { abrirWhatsApp(c.telefone); setMenuAbertoId(null); }} 
+                              <button
+                                type="button"
+                                onClick={() => { abrirWhatsApp(c.telefone); setMenuAbertoId(null); }}
                                 className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
                               >
                                 <WhatsappIcon /> WhatsApp
                               </button>
                             )}
-                            
+
                             <div className="h-px bg-slate-100 my-1 mx-3"></div>
 
-                            <button 
-                              onClick={() => { abrirEdicao(c); setMenuAbertoId(null); }} 
+                            <button
+                              type="button"
+                              onClick={() => { abrirEdicao(c); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                             >
                               <EditIcon /> Editar Cliente
                             </button>
 
-                            {/* NOVO BOTÃO INATIVAR */}
-                            <button 
+                            <button
                               type="button"
-                              onClick={() => { inativarCliente(c.id); setMenuAbertoId(null); }} 
+                              onClick={() => { inativarCliente(c.id); setMenuAbertoId(null); }}
                               className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3 transition-colors"
                             >
                               <TrashIcon /> Inativar Cliente
@@ -271,15 +496,13 @@ export default function Clientes() {
             </table>
           </div>
         </div>
-
       ) : (
-        
         /* KANBAN DE CRM */
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="flex gap-4 overflow-x-auto pb-4 custom-scrollbar items-start min-h-[60vh]">
-            {funil.map(estagio => {
-              const clientesNaColuna = clientesFiltrados.filter(c => c.estagio_funil === estagio);
-              
+            {estagiosVisiveis.map((estagio) => {
+              const clientesNaColuna = clientesFiltrados.filter((c) => c.estagio_funil === estagio);
+
               return (
                 <div key={estagio} className="bg-[#f1f2f4] rounded-xl w-[300px] shrink-0 flex flex-col max-h-[75vh]">
                   <div className="px-4 py-3 flex justify-between items-center cursor-default">
@@ -288,34 +511,33 @@ export default function Clientes() {
                       {clientesNaColuna.length}
                     </span>
                   </div>
-                  
+
                   <Droppable droppableId={estagio}>
                     {(provided, snapshot) => (
-                      <div 
-                        ref={provided.innerRef} 
-                        {...provided.droppableProps} 
+                      <div
+                        ref={provided.innerRef}
+                        {...provided.droppableProps}
                         className={`flex-1 flex flex-col gap-3 p-3 overflow-y-auto custom-scrollbar pb-32 transition-colors ${snapshot.isDraggingOver ? 'bg-[#e4e6ea]' : ''}`}
                       >
                         {clientesNaColuna.map((c, index) => (
                           <Draggable key={c.id.toString()} draggableId={c.id.toString()} index={index}>
                             {(provided, snapshot) => (
-                              <div 
-                                ref={provided.innerRef} 
-                                {...provided.draggableProps} 
-                                {...provided.dragHandleProps} 
-                                onDoubleClick={() => setClienteAtivo(c)} 
+                              <div
+                                ref={provided.innerRef}
+                                {...provided.draggableProps}
+                                {...provided.dragHandleProps}
+                                onDoubleClick={() => setClienteAtivo(c)}
                                 className={`bg-white p-4 rounded-xl border group relative cursor-grab active:cursor-grabbing ${
-                                  snapshot.isDragging 
-                                    ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50' 
+                                  snapshot.isDragging
+                                    ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50'
                                     : 'shadow-sm border-slate-200 hover:border-[#0F4C81]/30 transition-colors'
                                 }`}
                                 style={{ ...provided.draggableProps.style }}
                               >
-                                
                                 <div className="absolute top-2 right-2">
-                                  <button 
+                                  <button
                                     type="button"
-                                    onMouseDown={(e) => e.stopPropagation()} 
+                                    onMouseDown={(e) => e.stopPropagation()}
                                     onClick={(e) => toggleMenu(e, c.id)}
                                     className={`p-1 rounded-md transition-colors ${menuAbertoId === c.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
                                   >
@@ -324,42 +546,41 @@ export default function Clientes() {
 
                                   {menuAbertoId === c.id && (
                                     <div className="absolute right-0 top-full w-44 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-[100] animate-fade-in origin-top-right">
-                                      <button 
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={() => { setClienteAtivo(c); setMenuAbertoId(null); }} 
+                                        onClick={() => { setClienteAtivo(c); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                                       >
                                         <ProfileIcon /> Ver Perfil
                                       </button>
-                                      
+
                                       {c.telefone && c.telefone !== 'Sem telefone' && (
-                                        <button 
+                                        <button
                                           type="button"
                                           onMouseDown={(e) => e.stopPropagation()}
-                                          onClick={() => { abrirWhatsApp(c.telefone); setMenuAbertoId(null); }} 
+                                          onClick={() => { abrirWhatsApp(c.telefone); setMenuAbertoId(null); }}
                                           className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
                                         >
                                           <WhatsappIcon /> WhatsApp
                                         </button>
                                       )}
-                                      
+
                                       <div className="h-px bg-slate-100 my-1 mx-3"></div>
 
-                                      <button 
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={() => { abrirEdicao(c); setMenuAbertoId(null); }} 
+                                        onClick={() => { abrirEdicao(c); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                                       >
                                         <EditIcon /> Editar Cliente
                                       </button>
 
-                                      {/* NOVO BOTÃO INATIVAR NO KANBAN */}
-                                      <button 
+                                      <button
                                         type="button"
                                         onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={() => { inativarCliente(c.id); setMenuAbertoId(null); }} 
+                                        onClick={() => { inativarCliente(c.id); setMenuAbertoId(null); }}
                                         className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 hover:text-red-600 flex items-center gap-3 transition-colors"
                                       >
                                         <TrashIcon /> Inativar Cliente
@@ -370,7 +591,7 @@ export default function Clientes() {
 
                                 <div className="flex flex-wrap gap-1 mb-2 pr-6">
                                   <div title={`Temperatura: ${c.status_temperatura}`} className={`w-8 h-1.5 rounded-full ${getStatusColor(c.status_temperatura)}`} />
-                                  {c.tags && c.tags.slice(0, 2).map(tag => (
+                                  {c.tags && c.tags.slice(0, 2).map((tag) => (
                                     <span key={tag} className="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase truncate max-w-[80px]">
                                       {tag}
                                     </span>
@@ -381,15 +602,17 @@ export default function Clientes() {
                                 <p className="text-xs text-slate-500 flex items-center gap-1">
                                   {c.telefone || 'Sem telefone'}
                                 </p>
-
                               </div>
                             )}
                           </Draggable>
                         ))}
                         {provided.placeholder}
-                        
-                        <div className="w-full mt-2 text-left py-2 px-2 text-slate-400 text-xs font-medium hover:text-slate-600 hover:bg-slate-200 rounded cursor-pointer transition-colors" onClick={abrirNovoCliente}>
-                           + Adicionar cliente
+
+                        <div
+                          className="w-full mt-2 text-left py-2 px-2 text-slate-400 text-xs font-medium hover:text-slate-600 hover:bg-slate-200 rounded cursor-pointer transition-colors"
+                          onClick={abrirNovoCliente}
+                        >
+                          + Adicionar cliente
                         </div>
                       </div>
                     )}
@@ -403,11 +626,11 @@ export default function Clientes() {
 
       {/* MODAIS */}
       <ModalPerfilCliente isOpen={!!clienteAtivo} cliente={clienteAtivo} onClose={() => setClienteAtivo(null)} />
-      
-      <ModalNovoCliente 
-        isOpen={isNovoClienteOpen} 
-        onClose={() => setIsNovoClienteOpen(false)} 
-        onSuccess={fetchClientes} 
+
+      <ModalNovoCliente
+        isOpen={isNovoClienteOpen}
+        onClose={() => setIsNovoClienteOpen(false)}
+        onSuccess={() => fetchClientes({ silencioso: true })}
         clienteParaEditar={clienteParaEditar}
       />
     </div>

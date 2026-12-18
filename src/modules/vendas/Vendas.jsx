@@ -2,7 +2,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
-import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
 
 // Ícones
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -46,11 +45,15 @@ const isStatusEfetivado = (status) => {
   return st === 'entregue' || st === 'concluído' || st === 'concluido';
 };
 
-const obterStatusEfetivo = (pedido) => {
-  if (!pedido?.tem_os && normalizarStatus(pedido?.status) !== 'orçamento') {
-    return 'Entregue';
+const obterStatusEfetivo = (pedido) => pedido?.status || 'Orçamento';
+
+const getStatusBadgeClasses = (statusEfetivo) => {
+  if (statusEfetivo === 'Orçamento') return 'bg-slate-100 text-slate-600 border-slate-200';
+  if (statusEfetivo === 'Em Produção' || statusEfetivo === 'Aguardando Aprovação' || statusEfetivo === 'Pronto') {
+    return 'bg-indigo-100 text-indigo-700 border-indigo-200';
   }
-  return pedido?.status || 'Orçamento';
+  if (isStatusEfetivado(statusEfetivo)) return 'bg-green-100 text-green-700 border-green-200';
+  return 'bg-red-100 text-red-700 border-red-200';
 };
 
 export default function Vendas() {
@@ -58,14 +61,11 @@ export default function Vendas() {
   const [pedidoSelecionado, setPedidoSelecionado] = useState(null);
 
   const [menuAbertoId, setMenuAbertoId] = useState(null);
-  const [showCheckout, setShowCheckout] = useState(false);
 
   const [pedidos, setPedidos] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const syncTimeoutRef = useRef(null);
-
-  const statusList = ['Orçamento', 'Aguardando Aprovação', 'Pronto', 'Entregue', 'Cancelada'];
 
   const fetchPedidos = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
@@ -169,53 +169,6 @@ export default function Vendas() {
     }
   };
 
-  const atualizarStatus = async (id, novoStatus) => {
-    const pedidoAtual = pedidos.find(p => p.id === id);
-    const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
-
-    if (novoStatus === 'Cancelada') {
-      await apagarPedido(id);
-      return;
-    }
-
-    setPedidos(prev => prev.map(p => p.id === id ? { ...p, status: novoStatus } : p));
-
-    const { error } = await supabase.from('vendas').update({ status: novoStatus }).eq('id', id);
-    if (error) {
-      console.error("Erro ao atualizar status", error);
-      fetchPedidos({ silencioso: true });
-      return;
-    }
-
-    // Saída de estoque por venda ocorre somente na efetivação da venda
-    if (!isStatusEfetivado(statusAnterior) && isStatusEfetivado(novoStatus)) {
-      const { data: itens } = await supabase
-        .from('itens_venda')
-        .select('id, produto_id, quantidade')
-        .eq('venda_id', id);
-
-      if (itens?.length > 0) {
-        for (const item of itens) {
-          if (!item.produto_id || Number(item.quantidade || 0) <= 0) continue;
-          const { error: erroBaixa } = await supabase.rpc('registrar_evento_estoque', {
-            p_produto_id: item.produto_id,
-            p_delta: -Math.abs(Number(item.quantidade)),
-            p_origem_tipo: 'VENDA_REALIZADA',
-            p_origem_id: String(id),
-            p_deposito_id: null,
-            p_idempotency_key: `venda:${id}:item:${item.id}:baixa`,
-            p_observacao: `Saída referente à efetivação da venda #${id}`,
-          });
-          if (erroBaixa) {
-            alert(`Erro ao dar baixa no estoque: ${erroBaixa.message}`);
-            fetchPedidos({ silencioso: true });
-            break;
-          }
-        }
-      }
-    }
-  };
-
   const apagarPedido = async (id) => {
     const pedidoAtual = pedidos.find(p => p.id === id);
     const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
@@ -281,6 +234,11 @@ export default function Vendas() {
            descServico.includes(termo);
   });
 
+  const totalEmProducao = pedidos.filter(p => {
+    const st = obterStatusEfetivo(p);
+    return st === 'Em Produção' || st === 'Aguardando Aprovação' || st === 'Pronto';
+  }).length;
+
   const totalOrcamentosAbertos = pedidos
     .filter(p => obterStatusEfetivo(p) === 'Orçamento')
     .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
@@ -300,6 +258,7 @@ export default function Vendas() {
 
           <div className="flex w-full sm:w-auto">
             <button
+              type="button"
               onClick={abrirNovoPedido}
               className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group"
               title="Novo Pedido"
@@ -313,11 +272,9 @@ export default function Vendas() {
 
         {/* Dashboard de Resumo */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6">
-          <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-amber-400">
-            <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Aguardando Aprovação</h3>
-            <div className="text-2xl font-bold text-slate-800">
-              {pedidos.filter(p => obterStatusEfetivo(p) === 'Aguardando Aprovação').length}
-            </div>
+          <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-indigo-500">
+            <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Em Produção</h3>
+            <div className="text-2xl font-bold text-slate-800">{totalEmProducao}</div>
           </div>
           <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#0F4C81]">
             <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Orçamentos Abertos</h3>
@@ -346,7 +303,7 @@ export default function Vendas() {
               className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm"
             />
           </div>
-          <button className="w-full md:w-auto flex items-center justify-center gap-2 px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 text-sm font-medium transition-colors">
+          <button type="button" className="w-full md:w-auto flex items-center justify-center gap-2 px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 text-sm font-medium transition-colors">
             <FilterIcon /> Filtros
           </button>
         </div>
@@ -399,29 +356,15 @@ export default function Vendas() {
                           {formatMoeda(parseValorNumerico(pedido.valor_total ?? pedido.valor))}
                         </td>
                         <td className="px-6 py-4">
-                          <div className="relative inline-block w-full max-w-[150px]">
-                            <select
-                              value={statusEfetivo}
-                              onChange={(e) => atualizarStatus(pedido.id, e.target.value)}
-                              className={`appearance-none w-full pl-3 pr-8 py-1.5 rounded-md text-[10px] uppercase tracking-wider font-bold border focus:outline-none focus:ring-1 cursor-pointer transition-colors
-                                ${statusEfetivo === 'Orçamento' ? 'bg-slate-100 text-slate-600 border-slate-200 focus:ring-slate-400' :
-                                  statusEfetivo === 'Aguardando Aprovação' ? 'bg-amber-100 text-amber-700 border-amber-200 focus:ring-amber-500' :
-                                  statusEfetivo === 'Pronto' ? 'bg-indigo-100 text-indigo-700 border-indigo-200 focus:ring-indigo-500' :
-                                  statusEfetivo === 'Entregue' ? 'bg-green-100 text-green-700 border-green-200 focus:ring-green-500' :
-                                  'bg-red-100 text-red-700 border-red-200 focus:ring-red-500'
-                                }`}
-                            >
-                              {statusList.map(s => (
-                                <option key={s} value={s}>{s}</option>
-                              ))}
-                            </select>
-                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-current opacity-70">
-                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7"></path></svg>
-                            </div>
-                          </div>
+                          <span
+                            className={`inline-flex items-center px-3 py-1 rounded-md text-[10px] uppercase tracking-wider font-bold border ${getStatusBadgeClasses(statusEfetivo)}`}
+                          >
+                            {statusEfetivo}
+                          </span>
                         </td>
                         <td className="px-6 py-4 text-center relative">
                           <button
+                            type="button"
                             onClick={(e) => toggleMenu(e, pedido.id)}
                             className={`p-2 rounded-lg transition-colors ${menuAbertoId === pedido.id ? 'bg-slate-200 text-[#0F4C81]' : 'text-slate-400 hover:text-slate-600 hover:bg-slate-100'}`}
                           >
@@ -432,6 +375,7 @@ export default function Vendas() {
                             <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
 
                               <button
+                                type="button"
                                 onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }}
                                 className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
                               >
@@ -439,6 +383,7 @@ export default function Vendas() {
                               </button>
 
                               <button
+                                type="button"
                                 onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }}
                                 className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
                               >
@@ -448,6 +393,7 @@ export default function Vendas() {
                               <div className="h-px bg-slate-100 my-1 mx-3"></div>
 
                               <button
+                                type="button"
                                 onClick={() => { apagarPedido(pedido.id); setMenuAbertoId(null); }}
                                 className="w-full text-left px-4 py-2 text-sm text-red-500 hover:bg-red-50 flex items-center gap-3 transition-colors font-medium"
                               >

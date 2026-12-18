@@ -24,6 +24,18 @@ const formatarNumeroPedido = (pedido) => {
   return `#${String(pedido.id).replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 };
 
+const isStatusEfetivado = (st) => {
+  const normalizado = (st || '').toString().trim().toLowerCase();
+  return normalizado === 'entregue' || normalizado === 'concluído' || normalizado === 'concluido';
+};
+
+const normalizarStatusCheckout = (st) => {
+  if (st === 'Aguardando Aprovação' || st === 'Pronto' || st === 'Em Andamento') {
+    return 'Em Produção';
+  }
+  return st || 'Orçamento';
+};
+
 export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSuccess: propOnSuccess, pedidoSelecionado }) {
   const [etapaAtual, setEtapaAtual] = useState(1);
 
@@ -62,7 +74,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const [enderecoEntrega, setEnderecoEntrega] = useState('');
 
   const [desconto, setDesconto] = useState('');
-  const [status, setStatus] = useState('Em Andamento');
+  const [status, setStatus] = useState('Orçamento');
   const [vendedor, setVendedor] = useState('Elias Bruno');
   const [condicaoPagamento, setCondicaoPagamento] = useState('À Vista');
   const [observacoes, setObservacoes] = useState('');
@@ -72,6 +84,12 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const valorDesconto = parseMoedaToNumber(desconto || 0);
   const totalCalculado = subtotalCarrinho - (isNaN(valorDesconto) ? 0 : valorDesconto);
   const totalCarrinho = Math.max(0, totalCalculado);
+
+  useEffect(() => {
+    if (!gerarOSVinculada && status === 'Em Produção') {
+      setStatus('Orçamento');
+    }
+  }, [gerarOSVinculada, status]);
 
   useEffect(() => {
     const carregarItensDoPedido = async () => {
@@ -106,7 +124,10 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
       setClienteBusca(pedidoSelecionado.clientes?.nome_razao || pedidoSelecionado.cliente || '');
       setClienteTelefone(pedidoSelecionado.clientes?.telefone || '');
       if (pedidoSelecionado.cliente_id) setClienteSelecionadoObj({ id: pedidoSelecionado.cliente_id });
-      setStatus(pedidoSelecionado.status || 'Orçamento');
+      const temOS = Boolean(pedidoSelecionado.tem_os);
+      setGerarOSVinculada(temOS);
+      const stNorm = normalizarStatusCheckout(pedidoSelecionado.status);
+      setStatus(stNorm === 'Em Produção' && !temOS ? 'Orçamento' : stNorm);
       setDesconto(pedidoSelecionado.desconto || '');
       setMetodoEntrega(pedidoSelecionado.metodo_entrega || 'Balcão');
       setEnderecoEntrega(pedidoSelecionado.endereco_entrega || '');
@@ -123,7 +144,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     setItensPedido([]); setProdutoBusca(''); setNovoItemDesc(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
     setClienteBusca(''); setClienteTelefone(''); setClienteEndereco(''); setClienteSelecionadoObj(null);
     setMetodoEntrega('Balcão'); setEnderecoEntrega('');
-    setStatus('Em Andamento'); setDesconto(''); setObservacoes('');
+    setStatus('Orçamento'); setDesconto(''); setObservacoes('');
     salvandoRef.current = false;
     setIsSaving(false);
 
@@ -238,12 +259,16 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         if (novoCli) clienteId = novoCli.id;
       }
 
+      const statusNormalizado = normalizarStatusCheckout(status);
+      const statusSeguro =
+        statusNormalizado === 'Em Produção' && !gerarOSVinculada
+          ? 'Orçamento'
+          : statusNormalizado;
+
       const statusFinal =
         acao === 'checkout'
-          ? 'Entregue'
-          : status !== 'Orçamento' && !gerarOSVinculada
-            ? 'Entregue'
-            : status;
+          ? (statusSeguro === 'Em Produção' ? 'Em Produção' : 'Entregue')
+          : statusSeguro;
 
       if (statusFinal !== status) {
         setStatus(statusFinal);
@@ -271,7 +296,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
       if (currentId) {
         const statusAnterior = pedidoSelecionado?.status || vendaGerada?.status;
-        if (statusAnterior && statusAnterior !== 'Orçamento' && statusAnterior !== 'Cancelada') {
+        if (isStatusEfetivado(statusAnterior)) {
           const { data: itensAntigos } = await supabase
             .from('itens_venda')
             .select('id, produto_id, quantidade')
@@ -279,14 +304,14 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
           if (itensAntigos?.length > 0) {
             for (const antigo of itensAntigos) {
-              if (!antigo.produto_id) continue;
+              if (!antigo.produto_id || Number(antigo.quantidade || 0) <= 0) continue;
               const { error: erroEstorno } = await supabase.rpc('registrar_evento_estoque', {
                 p_produto_id: antigo.produto_id,
-                p_delta: Math.abs(Number(antigo.quantidade || 0)),
+                p_delta: Math.abs(Number(antigo.quantidade)),
                 p_origem_tipo: 'ESTORNO_VENDA',
                 p_origem_id: String(currentId),
                 p_deposito_id: null,
-                p_idempotency_key: `venda:${currentId}:item_antigo:${antigo.id}:estorno_edicao`,
+                p_idempotency_key: `venda:${currentId}:prod:${antigo.produto_id}:item:${antigo.id}:estorno_edicao`,
                 p_observacao: `Estorno por edição do pedido ${formatarNumeroPedido(pedidoSelecionado || vendaGerada)}`
               });
               if (erroEstorno) {
@@ -324,7 +349,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
       setVendaGerada(vendaSalva);
 
-      const deveBaixarEstoque = statusFinal !== 'Orçamento' && statusFinal !== 'Cancelada';
+      const deveBaixarEstoque = isStatusEfetivado(statusFinal);
 
       if (itensPedido.length > 0) {
         const payloadItens = itensPedido.map(item => ({
@@ -348,15 +373,15 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
         if (deveBaixarEstoque && itensInseridos?.length > 0) {
           for (const itemSalvo of itensInseridos) {
-            if (!itemSalvo.produto_id) continue;
+            if (!itemSalvo.produto_id || Number(itemSalvo.quantidade || 0) <= 0) continue;
             const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
               p_produto_id: itemSalvo.produto_id,
-              p_delta: -Math.abs(Number(itemSalvo.quantidade || 0)),
+              p_delta: -Math.abs(Number(itemSalvo.quantidade)),
               p_origem_tipo: 'VENDA',
               p_origem_id: String(vendaSalva.id),
               p_deposito_id: null,
               p_idempotency_key: `venda:${vendaSalva.id}:item:${itemSalvo.id}:baixa`,
-              p_observacao: `Saída referente ao pedido ${formatarNumeroPedido(vendaSalva)}`
+              p_observacao: `Saída referente à efetivação do pedido ${formatarNumeroPedido(vendaSalva)}`
             });
 
             if (erroLedger) {
@@ -367,25 +392,33 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         }
       }
 
-      if (gerarOSVinculada && !currentId) {
-        const novaOS = {
-          user_id: user.id,
-          venda_id: vendaSalva.id,
-          tipo_op: 'Cliente',
-          data_abertura: dataHoje,
-          data_conclusao: osPrazo || null,
-          solicitante_nome: clienteBusca,
-          descricao_solicitacao: osDescricao || resumoServicos,
-          descricao: osDescricao || resumoServicos,
-          responsavel: osResponsavel || vendedor,
-          status: 'Pendente',
-          observacoes: observacoes,
-          tipo_assinatura: 'manual',
-          materiais_utilizados: '[]'
-        };
+      if (gerarOSVinculada) {
+        const { data: osExistente } = await supabase
+          .from('producao')
+          .select('id')
+          .eq('venda_id', vendaSalva.id)
+          .limit(1);
 
-        const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
-        if (errorOS) console.error("Aviso: Falha ao gerar a O.S oculta.", errorOS);
+        if (!osExistente || osExistente.length === 0) {
+          const novaOS = {
+            user_id: user.id,
+            venda_id: vendaSalva.id,
+            tipo_op: 'Cliente',
+            data_abertura: dataHoje,
+            data_conclusao: osPrazo || null,
+            solicitante_nome: clienteBusca,
+            descricao_solicitacao: osDescricao || resumoServicos,
+            descricao: osDescricao || resumoServicos,
+            responsavel: osResponsavel || vendedor,
+            status: 'Pendente',
+            observacoes: observacoes,
+            tipo_assinatura: 'manual',
+            materiais_utilizados: '[]'
+          };
+
+          const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
+          if (errorOS) console.error("Aviso: Falha ao gerar a O.S vinculada.", errorOS);
+        }
       }
 
       if (acao === 'checkout') {
@@ -617,11 +650,16 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Status Final</label>
-                        <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold text-slate-700 focus:outline-none focus:border-[#0F4C81]">
-                          <option value="Orçamento">Apenas Orçamento</option>
-                          <option value="Em Andamento">Aprovado / Em Andamento</option>
-                          <option value="Aguardando Aprovação">Aguardando Aprovação</option>
-                          <option value="Pronto">Pronto para Entrega</option>
+                        <select
+                          value={status}
+                          onChange={(e) => setStatus(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg font-bold text-slate-700 focus:outline-none focus:border-[#0F4C81]"
+                        >
+                          <option value="Orçamento">Orçamento</option>
+                          {gerarOSVinculada && (
+                            <option value="Em Produção">Aprovado / Em Produção</option>
+                          )}
+                          <option value="Entregue">Entregue</option>
                         </select>
                       </div>
                       <div>

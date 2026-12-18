@@ -188,6 +188,7 @@ export function EntradaSaidaForm({ modo = "entrada", produtos = [], onSucesso })
       if (observacao.trim()) partesObs.push(observacao.trim());
 
       const observacaoConsolidada = partesObs.join(" • ");
+      const origemTipoBanco = isEntrada ? "AJUSTE_ENTRADA" : "AJUSTE_SAIDA";
       const origemTipoFinal = isEntrada ? tipoEntrada : tipoSaida;
       const origemIdFinal = isEntrada
         ? numeroDocumento.trim() || notaFiscal.trim() || null
@@ -196,7 +197,7 @@ export function EntradaSaidaForm({ modo = "entrada", produtos = [], onSucesso })
       await registrarMovimentacao({
         produto_id: produtoId,
         tipo_movimentacao: isEntrada ? "ENTRADA" : "SAIDA",
-        origem_tipo: origemTipoFinal,
+        origem_tipo: origemTipoBanco,
         origem_id: origemIdFinal,
         quantidade: qtdNum,
         custo_unitario: isEntrada && custoUnitario !== "" ? custoUnitNum : null,
