@@ -16,15 +16,27 @@ const KanbanIcon = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0
 const ListIcon = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M4 6h2v2H4V6zm0 5h2v2H4v-2zm0 5h2v2H4v-2zm4-10h12v2H8V6zm0 5h12v2H8v-2zm0 5h12v2H8v-2z"></path></svg>;
 const PrinterIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>;
 
+const parseMateriais = (raw) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
 export default function Producao() {
   const [ordens, setOrdens] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [mostrarCanceladasKanban, setMostrarCanceladasKanban] = useState(false);
 
-  // Controle de Visualização (Kanban vs Histórico)
-  const [viewMode, setViewMode] = useState('kanban'); // 'kanban' | 'historico'
+  const [viewMode, setViewMode] = useState('kanban');
 
-  // Controle de Modais e Menus
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [osSelecionada, setOsSelecionada] = useState(null);
   const [menuAbertoId, setMenuAbertoId] = useState(null);
@@ -32,6 +44,9 @@ export default function Producao() {
   const syncTimeoutRef = useRef(null);
 
   const statusList = ['Pendente', 'Em Andamento', 'Concluída', 'Cancelada'];
+  const colunasKanbanAtivas = mostrarCanceladasKanban
+    ? statusList
+    : ['Pendente', 'Em Andamento', 'Concluída'];
 
   const fetchOrdens = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
@@ -59,7 +74,6 @@ export default function Producao() {
     fetchOrdens();
   }, [fetchOrdens]);
 
-  // --- SUPABASE REALTIME ---
   useEffect(() => {
     const channel = supabase
       .channel('producao-realtime')
@@ -72,7 +86,6 @@ export default function Producao() {
     };
   }, [agendarSincronizacao]);
 
-  // Fecha o Kebab Menu se clicar fora dele
   useEffect(() => {
     const handleClickFora = () => setMenuAbertoId(null);
     window.addEventListener('click', handleClickFora);
@@ -85,44 +98,86 @@ export default function Producao() {
   };
 
   const abrirEdicaoOS = (os) => {
-    let osParaEditar = { ...os };
-    if (typeof os.materiais_utilizados === 'string') {
-      try {
-        osParaEditar.itensCusto = JSON.parse(os.materiais_utilizados);
-      } catch (e) {
-        osParaEditar.itensCusto = [];
-      }
-    } else if (Array.isArray(os.materiais_utilizados)) {
-      osParaEditar.itensCusto = os.materiais_utilizados;
-    }
-
-    setOsSelecionada(osParaEditar);
+    setOsSelecionada({
+      ...os,
+      itensCusto: parseMateriais(os.materiais_utilizados),
+    });
     setIsModalOpen(true);
   };
 
-  const apagarOS = async (id) => {
-    const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para mantermos o histórico de produção e auditoria intactos."
+  const estornarMateriaisOS = async (os) => {
+    const materiais = parseMateriais(os.materiais_utilizados).filter(
+      (i) => i.produto_id && Number(i.qtd) > 0
     );
+    for (const item of materiais) {
+      const { error } = await supabase.rpc('registrar_evento_estoque', {
+        p_produto_id: item.produto_id,
+        p_delta: Math.abs(Number(item.qtd)),
+        p_origem_tipo: 'ESTORNO_PRODUCAO',
+        p_origem_id: String(os.id),
+        p_deposito_id: null,
+        p_idempotency_key: `os:${os.id}:item:${item.id}:estorno`,
+        p_observacao: `Estorno por cancelamento da O.S #${os.id}`,
+      });
+      if (error) throw new Error(error.message);
+    }
+  };
 
+  const apagarOS = async (id) => {
+    const osAtual = ordens.find((o) => o.id === id);
+    const confirmacao = window.confirm(
+      "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para manter o histórico e estornar materiais do ledger quando aplicável."
+    );
     if (!confirmacao) return;
 
-    setOrdens(prevOrdens => prevOrdens.map(os => os.id === id ? { ...os, status: 'Cancelada' } : os));
+    const anterior = ordens;
+    setOrdens((prev) =>
+      prev.map((os) => (os.id === id ? { ...os, status: 'Cancelada' } : os))
+    );
 
-    const { error } = await supabase.from('producao').update({ status: 'Cancelada' }).eq('id', id);
+    try {
+      if (osAtual && osAtual.status !== 'Cancelada') {
+        await estornarMateriaisOS(osAtual);
+      }
+      const { error } = await supabase
+        .from('producao')
+        .update({ status: 'Cancelada' })
+        .eq('id', id);
 
-    if (error) {
-      alert("Erro ao cancelar O.S.");
-      fetchOrdens({ silencioso: true });
+      if (error) {
+        alert(`Erro ao cancelar O.S: ${error.message}`);
+        setOrdens(anterior);
+      }
+    } catch (err) {
+      alert(`Erro ao estornar materiais: ${err.message}`);
+      setOrdens(anterior);
     }
   };
 
   const atualizarStatus = async (id, novoStatus) => {
-    setOrdens(prevOrdens => prevOrdens.map(os => os.id === id ? { ...os, status: novoStatus } : os));
-    const { error } = await supabase.from('producao').update({ status: novoStatus }).eq('id', id);
-    if (error) {
-      console.error("Erro ao atualizar status", error);
-      fetchOrdens({ silencioso: true });
+    const anterior = ordens;
+    const osAtual = ordens.find((o) => o.id === id);
+
+    setOrdens((prev) =>
+      prev.map((os) => (os.id === id ? { ...os, status: novoStatus } : os))
+    );
+
+    try {
+      if (osAtual && osAtual.status !== 'Cancelada' && novoStatus === 'Cancelada') {
+        await estornarMateriaisOS(osAtual);
+      }
+      const { error } = await supabase
+        .from('producao')
+        .update({ status: novoStatus })
+        .eq('id', id);
+
+      if (error) {
+        alert(`Erro ao atualizar status: ${error.message}`);
+        setOrdens(anterior);
+      }
+    } catch (err) {
+      alert(`Erro ao estornar materiais: ${err.message}`);
+      setOrdens(anterior);
     }
   };
 
@@ -133,9 +188,19 @@ export default function Producao() {
 
   const formatData = (dataStr) => {
     if (!dataStr) return '---';
+    const limpo = String(dataStr).slice(0, 10);
+    const [ano, mes, dia] = limpo.split('-');
+    if (ano && mes && dia) return `${dia}/${mes}/${ano}`;
     const dataObj = new Date(dataStr);
     dataObj.setMinutes(dataObj.getMinutes() + dataObj.getTimezoneOffset());
     return dataObj.toLocaleDateString('pt-BR');
+  };
+
+  const isPrazoVencido = (os) => {
+    if (!os?.data_conclusao) return false;
+    if (os.status === 'Concluída' || os.status === 'Cancelada') return false;
+    const hojeIso = new Date().toISOString().slice(0, 10);
+    return String(os.data_conclusao).slice(0, 10) < hojeIso;
   };
 
   const shortId = (id) => {
@@ -144,50 +209,50 @@ export default function Producao() {
     return strId.length > 8 ? strId.substring(0, 8).toUpperCase() : strId.toUpperCase();
   };
 
-  // --- LÓGICA DO PANGEA DND ---
   const onDragEnd = (result) => {
     const { destination, source, draggableId } = result;
     if (!destination) return;
     if (destination.droppableId === source.droppableId && destination.index === source.index) return;
     if (destination.droppableId !== source.droppableId) {
-      const novoStatus = destination.droppableId;
-      atualizarStatus(draggableId, novoStatus);
+      atualizarStatus(draggableId, destination.droppableId);
     }
   };
 
-  // Filtragem
-  const ordensFiltradas = ordens.filter(os => {
-    const termo = searchTerm.toLowerCase();
+  const ordensFiltradas = ordens.filter((os) => {
+    const termo = searchTerm.trim().toLowerCase();
+    if (!termo) return true;
     const nomeBusca = (os.solicitante_nome || '').toLowerCase();
     const descBusca = (os.descricao_solicitacao || os.descricao || '').toLowerCase();
-    return nomeBusca.includes(termo) || descBusca.includes(termo) || os.id?.toString().toLowerCase().includes(termo);
+    return (
+      nomeBusca.includes(termo) ||
+      descBusca.includes(termo) ||
+      os.id?.toString().toLowerCase().includes(termo)
+    );
   });
 
   const colunasKanban = {
-    'Pendente': ordensFiltradas.filter(os => os.status === 'Pendente' || !os.status),
-    'Em Andamento': ordensFiltradas.filter(os => os.status === 'Em Andamento'),
-    'Concluída': ordensFiltradas.filter(os => os.status === 'Concluída'),
-    'Cancelada': ordensFiltradas.filter(os => os.status === 'Cancelada'),
+    Pendente: ordensFiltradas.filter((os) => os.status === 'Pendente' || !os.status),
+    'Em Andamento': ordensFiltradas.filter((os) => os.status === 'Em Andamento'),
+    Concluída: ordensFiltradas.filter((os) => os.status === 'Concluída'),
+    Cancelada: ordensFiltradas.filter((os) => os.status === 'Cancelada'),
   };
 
   const coresColuna = {
-    'Pendente': 'border-t-amber-400 bg-amber-50/30',
+    Pendente: 'border-t-amber-400 bg-amber-50/30',
     'Em Andamento': 'border-t-blue-500 bg-blue-50/30',
-    'Concluída': 'border-t-emerald-500 bg-emerald-50/30',
-    'Cancelada': 'border-t-red-500 bg-red-50/30'
+    Concluída: 'border-t-emerald-500 bg-emerald-50/30',
+    Cancelada: 'border-t-red-500 bg-red-50/30',
   };
 
   const coresTag = {
-    'Pendente': 'bg-amber-100 text-amber-700',
+    Pendente: 'bg-amber-100 text-amber-700',
     'Em Andamento': 'bg-blue-100 text-blue-700',
-    'Concluída': 'bg-emerald-100 text-emerald-700',
-    'Cancelada': 'bg-red-100 text-red-700'
+    Concluída: 'bg-emerald-100 text-emerald-700',
+    Cancelada: 'bg-red-100 text-red-700',
   };
 
   return (
     <div className="space-y-6 animate-fade-in relative z-0 h-full flex flex-col pb-6 print:hidden">
-
-      {/* CABEÇALHO */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0">
         <div>
           <h2 className="text-2xl font-bold text-[#0F4C81]">Controle de Produção</h2>
@@ -199,15 +264,17 @@ export default function Producao() {
         </div>
 
         <button
+          type="button"
           onClick={abrirNovaOS}
           className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group shrink-0"
           title="Nova O.S"
         >
-          <svg className="w-6 h-6 transition-transform duration-300 group-hover:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path></svg>
+          <svg className="w-6 h-6 transition-transform duration-300 group-hover:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
+          </svg>
         </button>
       </div>
 
-      {/* CARDS DE RESUMO E BUSCA */}
       <div className="flex flex-col lg:flex-row gap-6 shrink-0">
         <div className="flex-1 grid grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#0F4C81]">
@@ -224,22 +291,35 @@ export default function Producao() {
           </div>
         </div>
 
-        <div className="w-full lg:w-fit flex flex-col sm:flex-row gap-3 mt-auto mb-auto">
-          {/* Toggle de Visualização */}
+        <div className="w-full lg:w-fit flex flex-wrap items-center gap-3 my-auto">
           <div className="flex bg-slate-200/60 p-1 rounded-xl shrink-0">
             <button
+              type="button"
               onClick={() => setViewMode('kanban')}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'kanban' ? 'bg-white shadow-sm text-[#0F4C81]' : 'text-slate-500 hover:text-slate-700'}`}
             >
               <KanbanIcon /> Kanban
             </button>
             <button
+              type="button"
               onClick={() => setViewMode('historico')}
               className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold transition-all ${viewMode === 'historico' ? 'bg-white shadow-sm text-[#0F4C81]' : 'text-slate-500 hover:text-slate-700'}`}
             >
               <ListIcon /> Histórico
             </button>
           </div>
+
+          {viewMode === 'kanban' && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 bg-white px-3 py-2.5 rounded-xl border border-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mostrarCanceladasKanban}
+                onChange={(e) => setMostrarCanceladasKanban(e.target.checked)}
+                className="rounded text-[#0F4C81]"
+              />
+              Canceladas ({colunasKanban.Cancelada.length})
+            </label>
+          )}
 
           <div className="w-full lg:w-72 bg-white p-2 rounded-xl shadow-sm border border-slate-100 flex items-center">
             <div className="pl-3 pointer-events-none text-slate-400">
@@ -256,16 +336,15 @@ export default function Producao() {
         </div>
       </div>
 
-      {/* CONDIÇÃO DE RENDERIZAÇÃO: KANBAN OU HISTÓRICO */}
       {viewMode === 'kanban' ? (
-
-        /* QUADRO KANBAN (DRAG AND DROP) */
         <DragDropContext onDragEnd={onDragEnd}>
           <div className="flex-1 flex gap-6 overflow-x-auto custom-scrollbar pb-4 min-h-[500px]">
             {isLoading ? (
-              <div className="w-full flex items-center justify-center text-slate-400 font-medium">Carregando quadro de produção...</div>
+              <div className="w-full flex items-center justify-center text-slate-400 font-medium">
+                Carregando quadro de produção...
+              </div>
             ) : (
-              statusList.map(status => (
+              colunasKanbanAtivas.map((status) => (
                 <div
                   key={status}
                   className={`flex flex-col w-80 shrink-0 bg-slate-50/80 border-t-4 rounded-xl shadow-sm transition-colors ${coresColuna[status]}`}
@@ -290,94 +369,115 @@ export default function Producao() {
                           </div>
                         )}
 
-                        {colunasKanban[status].map((os, index) => (
-                          <Draggable key={os.id} draggableId={String(os.id)} index={index}>
-                            {(provided, snapshot) => (
-                              <div
-                                ref={provided.innerRef}
-                                {...provided.draggableProps}
-                                {...provided.dragHandleProps}
-                                onDoubleClick={() => abrirEdicaoOS(os)}
-                                className={`bg-white p-4 rounded-xl border group relative ${
-                                  snapshot.isDragging
-                                    ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50'
-                                    : 'shadow-sm border-slate-200 hover:border-[#0F4C81]/30 transition-colors'
-                                }`}
-                                style={{ ...provided.draggableProps.style }}
-                              >
-                                <div className="flex justify-between items-start mb-2">
-                                  <div className="flex gap-2 items-center">
-                                    <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${coresTag[status]}`}>
-                                      #{shortId(os.id)}
-                                    </span>
-                                    {os.tipo_op === 'Interna' && (
-                                      <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded text-[9px] font-bold uppercase tracking-wider">Interna</span>
+                        {colunasKanban[status].map((os, index) => {
+                          const vencida = isPrazoVencido(os);
+                          return (
+                            <Draggable key={os.id} draggableId={String(os.id)} index={index}>
+                              {(provided, snapshot) => (
+                                <div
+                                  ref={provided.innerRef}
+                                  {...provided.draggableProps}
+                                  {...provided.dragHandleProps}
+                                  onDoubleClick={() => abrirEdicaoOS(os)}
+                                  className={`bg-white p-4 rounded-xl border group relative ${
+                                    snapshot.isDragging
+                                      ? 'border-[#0F4C81] shadow-2xl ring-4 ring-[#0F4C81]/10 z-50'
+                                      : 'shadow-sm border-slate-200 hover:border-[#0F4C81]/30 transition-colors'
+                                  }`}
+                                  style={{ ...provided.draggableProps.style }}
+                                >
+                                  <div className="flex justify-between items-start mb-2">
+                                    <div className="flex flex-wrap gap-1.5 items-center">
+                                      <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider ${coresTag[status]}`}>
+                                        #{shortId(os.id)}
+                                      </span>
+                                      {os.tipo_op === 'Interna' && (
+                                        <span className="px-1.5 py-0.5 bg-purple-100 text-purple-700 rounded text-[9px] font-bold uppercase tracking-wider">
+                                          Interna
+                                        </span>
+                                      )}
+                                      {os.venda_id && (
+                                        <span className="px-1.5 py-0.5 bg-sky-100 text-sky-700 rounded text-[9px] font-bold uppercase tracking-wider">
+                                          Venda
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                      onClick={(e) => toggleMenu(e, os.id)}
+                                      className="text-slate-300 hover:text-[#0F4C81] p-1 rounded transition-colors -mr-2 -mt-2 cursor-pointer"
+                                    >
+                                      <MenuIcon />
+                                    </button>
+
+                                    {menuAbertoId === os.id && (
+                                      <div className="absolute right-6 top-8 w-44 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-[100] animate-fade-in origin-top-right">
+                                        <button
+                                          type="button"
+                                          onMouseDown={(e) => e.stopPropagation()}
+                                          onClick={(e) => { e.stopPropagation(); abrirEdicaoOS(os); setMenuAbertoId(null); }}
+                                          className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
+                                        >
+                                          <EyeIcon /> Visualizar / Editar
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onMouseDown={(e) => e.stopPropagation()}
+                                          onClick={(e) => { e.stopPropagation(); setOsParaImprimir(os); setMenuAbertoId(null); }}
+                                          className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
+                                        >
+                                          <PrinterIcon /> Imprimir O.S
+                                        </button>
+                                        <div className="h-px bg-slate-100 my-1 mx-2" />
+                                        <button
+                                          type="button"
+                                          onMouseDown={(e) => e.stopPropagation()}
+                                          onClick={(e) => { e.stopPropagation(); apagarOS(os.id); setMenuAbertoId(null); }}
+                                          className="w-full text-left px-4 py-2 text-xs font-bold text-red-500 hover:bg-red-50 flex items-center gap-2"
+                                        >
+                                          <TrashIcon /> Cancelar O.S
+                                        </button>
+                                      </div>
                                     )}
                                   </div>
 
-                                  <button
-                                    type="button"
-                                    onMouseDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => toggleMenu(e, os.id)}
-                                    className="text-slate-300 hover:text-[#0F4C81] p-1 rounded transition-colors -mr-2 -mt-2 cursor-pointer"
-                                  >
-                                    <MenuIcon />
-                                  </button>
-
-                                  {menuAbertoId === os.id && (
-                                    <div className="absolute right-6 top-8 w-44 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-[100] animate-fade-in origin-top-right">
-                                      <button
-                                        type="button"
-                                        onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); abrirEdicaoOS(os); setMenuAbertoId(null); }}
-                                        className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
-                                      >
-                                        <EyeIcon /> Visualizar / Editar
-                                      </button>
-
-                                      <button
-                                        type="button"
-                                        onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); setOsParaImprimir(os); setMenuAbertoId(null); }}
-                                        className="w-full text-left px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-2"
-                                      >
-                                        <PrinterIcon /> Imprimir O.S
-                                      </button>
-
-                                      <div className="h-px bg-slate-100 my-1 mx-2"></div>
-                                      <button
-                                        type="button"
-                                        onMouseDown={(e) => e.stopPropagation()}
-                                        onClick={(e) => { e.stopPropagation(); apagarOS(os.id); setMenuAbertoId(null); }}
-                                        className="w-full text-left px-4 py-2 text-xs font-bold text-red-500 hover:bg-red-50 flex items-center gap-2"
-                                      >
-                                        <TrashIcon /> Apagar O.S
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-
-                                <div className="mb-3">
-                                  <h4 className="font-bold text-slate-800 text-sm leading-tight mb-1">{os.solicitante_nome || 'Sem Cliente'}</h4>
-                                  <p className="text-xs text-slate-500 line-clamp-2 leading-relaxed" title={os.descricao_solicitacao || os.descricao}>
-                                    {os.descricao_solicitacao || os.descricao || 'Sem descrição detalhada do serviço.'}
-                                  </p>
-                                </div>
-
-                                <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100">
-                                  <div className="flex items-center gap-1 text-[11px] font-semibold text-slate-400">
-                                    <ClockIcon /> {formatData(os.data_abertura)}
+                                  <div className="mb-3">
+                                    <h4 className="font-bold text-slate-800 text-sm leading-tight mb-1">
+                                      {os.solicitante_nome || 'Sem Cliente'}
+                                    </h4>
+                                    <p
+                                      className="text-xs text-slate-500 line-clamp-2 leading-relaxed"
+                                      title={os.descricao_solicitacao || os.descricao}
+                                    >
+                                      {os.descricao_solicitacao || os.descricao || 'Sem descrição detalhada do serviço.'}
+                                    </p>
                                   </div>
-                                  <div className="flex items-center gap-1.5">
-                                    <div className="w-5 h-5 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center text-[9px] font-bold" title={`Responsável: ${os.responsavel || 'Equipe'}`}>
+
+                                  <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100">
+                                    <div className="flex flex-col gap-0.5 text-[11px] font-semibold text-slate-400">
+                                      <span className="flex items-center gap-1">
+                                        <ClockIcon /> {formatData(os.data_abertura)}
+                                      </span>
+                                      {os.data_conclusao && (
+                                        <span className={vencida ? 'text-red-600 font-bold' : 'text-slate-500'}>
+                                          Entrega: {formatData(os.data_conclusao)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      className="w-6 h-6 rounded-full bg-slate-200 text-slate-600 flex items-center justify-center text-[9px] font-bold"
+                                      title={`Responsável: ${os.responsavel || 'Equipe'}`}
+                                    >
                                       {(os.responsavel || 'Eq').substring(0, 2).toUpperCase()}
                                     </div>
                                   </div>
                                 </div>
-                              </div>
-                            )}
-                          </Draggable>
-                        ))}
+                              )}
+                            </Draggable>
+                          );
+                        })}
                         {provided.placeholder}
                       </div>
                     )}
@@ -387,10 +487,7 @@ export default function Producao() {
             )}
           </div>
         </DragDropContext>
-
       ) : (
-
-        /* LISTA HISTÓRICO (TABELA) */
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden flex-1 animate-fade-in">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-slate-600">
@@ -399,7 +496,7 @@ export default function Producao() {
                   <th className="px-6 py-4">ID / O.S</th>
                   <th className="px-6 py-4">Cliente / Solicitante</th>
                   <th className="px-6 py-4">Descrição</th>
-                  <th className="px-6 py-4">Abertura</th>
+                  <th className="px-6 py-4">Abertura / Prazo</th>
                   <th className="px-6 py-4">Status</th>
                   <th className="px-6 py-4 text-center">Ações</th>
                 </tr>
@@ -410,12 +507,13 @@ export default function Producao() {
                 ) : ordensFiltradas.length === 0 ? (
                   <tr><td colSpan="6" className="px-6 py-12 text-center text-slate-400 font-medium">Nenhuma Ordem de Serviço encontrada.</td></tr>
                 ) : (
-                  ordensFiltradas.map(os => (
+                  ordensFiltradas.map((os) => (
                     <tr key={os.id} className="hover:bg-slate-50 transition-colors">
                       <td className="px-6 py-4">
                         <div className="font-bold text-[#0F4C81]">#{shortId(os.id)}</div>
                         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           {os.tipo_op === 'Interna' ? 'Interna' : 'Cliente'}
+                          {os.venda_id ? ' · Venda' : ''}
                         </div>
                       </td>
                       <td className="px-6 py-4 font-bold text-slate-800">
@@ -426,8 +524,13 @@ export default function Producao() {
                           {os.descricao_solicitacao || os.descricao || '---'}
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-slate-500 font-medium">
-                        {formatData(os.data_abertura)}
+                      <td className="px-6 py-4 text-slate-500 font-medium text-xs">
+                        <div>{formatData(os.data_abertura)}</div>
+                        {os.data_conclusao && (
+                          <div className={isPrazoVencido(os) ? 'text-red-600 font-bold' : 'text-slate-400'}>
+                            Prazo: {formatData(os.data_conclusao)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider ${coresTag[os.status || 'Pendente']}`}>
@@ -437,25 +540,26 @@ export default function Producao() {
                       <td className="px-6 py-4">
                         <div className="flex items-center justify-center gap-2">
                           <button
+                            type="button"
                             onClick={() => abrirEdicaoOS(os)}
                             className="p-2 bg-slate-100 hover:bg-slate-200 text-[#0F4C81] rounded-lg transition-colors"
                             title="Visualizar / Editar"
                           >
                             <EditIcon />
                           </button>
-
                           <button
+                            type="button"
                             onClick={() => setOsParaImprimir(os)}
                             className="p-2 bg-slate-100 hover:bg-slate-200 text-[#0F4C81] rounded-lg transition-colors"
                             title="Imprimir O.S"
                           >
                             <PrinterIcon />
                           </button>
-
                           <button
+                            type="button"
                             onClick={() => apagarOS(os.id)}
                             className="p-2 bg-slate-100 hover:bg-red-100 text-slate-400 hover:text-red-500 rounded-lg transition-colors"
-                            title="Excluir O.S"
+                            title="Cancelar O.S"
                           >
                             <TrashIcon />
                           </button>
@@ -477,11 +581,9 @@ export default function Producao() {
         dadosIniciais={osSelecionada}
       />
 
-      {/* RENDERIZAÇÃO DO COMPONENTE DE IMPRESSÃO */}
       {osParaImprimir && (
         <ImprimirOS os={osParaImprimir} onClose={() => setOsParaImprimir(null)} />
       )}
-
     </div>
   );
 }
