@@ -43,10 +43,10 @@ export default function Producao() {
   const [osParaImprimir, setOsParaImprimir] = useState(null);
   const syncTimeoutRef = useRef(null);
 
-  const statusList = ['Pendente', 'Em Andamento', 'Concluída', 'Cancelada'];
+  const statusList = ['Pendente', 'Em Andamento', 'Concluída', 'Entregue', 'Cancelada'];
   const colunasKanbanAtivas = mostrarCanceladasKanban
     ? statusList
-    : ['Pendente', 'Em Andamento', 'Concluída'];
+    : ['Pendente', 'Em Andamento', 'Concluída', 'Entregue'];
 
   const fetchOrdens = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
@@ -123,6 +123,44 @@ export default function Producao() {
     }
   };
 
+  const sincronizarVendaComoEntregue = async (vendaId) => {
+    if (!vendaId) return;
+
+    const { error: erroVenda } = await supabase
+      .from('vendas')
+      .update({ status: 'Entregue' })
+      .eq('id', vendaId);
+
+    if (erroVenda) {
+      throw new Error(`Erro ao atualizar venda vinculada: ${erroVenda.message}`);
+    }
+
+    const { data: itens, error: erroItens } = await supabase
+      .from('itens_venda')
+      .select('id, produto_id, quantidade')
+      .eq('venda_id', vendaId);
+
+    if (erroItens) {
+      throw new Error(`Erro ao consultar itens da venda: ${erroItens.message}`);
+    }
+
+    for (const item of itens || []) {
+      if (!item.produto_id || Number(item.quantidade || 0) <= 0) continue;
+      const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+        p_produto_id: item.produto_id,
+        p_delta: -Math.abs(Number(item.quantidade)),
+        p_origem_tipo: 'VENDA',
+        p_origem_id: String(vendaId),
+        p_deposito_id: null,
+        p_idempotency_key: `venda:${vendaId}:item:${item.id}:baixa`,
+        p_observacao: `Saída por entrega da O.S vinculada à venda #${vendaId}`,
+      });
+      if (erroLedger) {
+        throw new Error(erroLedger.message);
+      }
+    }
+  };
+
   const apagarOS = async (id) => {
     const osAtual = ordens.find((o) => o.id === id);
     const confirmacao = window.confirm(
@@ -174,9 +212,14 @@ export default function Producao() {
       if (error) {
         alert(`Erro ao atualizar status: ${error.message}`);
         setOrdens(anterior);
+        return;
+      }
+
+      if (novoStatus === 'Entregue' && osAtual?.venda_id) {
+        await sincronizarVendaComoEntregue(osAtual.venda_id);
       }
     } catch (err) {
-      alert(`Erro ao estornar materiais: ${err.message}`);
+      alert(`Erro na sincronização: ${err.message}`);
       setOrdens(anterior);
     }
   };
@@ -198,7 +241,7 @@ export default function Producao() {
 
   const isPrazoVencido = (os) => {
     if (!os?.data_conclusao) return false;
-    if (os.status === 'Concluída' || os.status === 'Cancelada') return false;
+    if (os.status === 'Concluída' || os.status === 'Entregue' || os.status === 'Cancelada') return false;
     const hojeIso = new Date().toISOString().slice(0, 10);
     return String(os.data_conclusao).slice(0, 10) < hojeIso;
   };
@@ -234,6 +277,7 @@ export default function Producao() {
     Pendente: ordensFiltradas.filter((os) => os.status === 'Pendente' || !os.status),
     'Em Andamento': ordensFiltradas.filter((os) => os.status === 'Em Andamento'),
     Concluída: ordensFiltradas.filter((os) => os.status === 'Concluída'),
+    Entregue: ordensFiltradas.filter((os) => os.status === 'Entregue'),
     Cancelada: ordensFiltradas.filter((os) => os.status === 'Cancelada'),
   };
 
@@ -241,6 +285,7 @@ export default function Producao() {
     Pendente: 'border-t-amber-400 bg-amber-50/30',
     'Em Andamento': 'border-t-blue-500 bg-blue-50/30',
     Concluída: 'border-t-emerald-500 bg-emerald-50/30',
+    Entregue: 'border-t-teal-600 bg-teal-50/30',
     Cancelada: 'border-t-red-500 bg-red-50/30',
   };
 
@@ -248,6 +293,7 @@ export default function Producao() {
     Pendente: 'bg-amber-100 text-amber-700',
     'Em Andamento': 'bg-blue-100 text-blue-700',
     Concluída: 'bg-emerald-100 text-emerald-700',
+    Entregue: 'bg-teal-100 text-teal-800',
     Cancelada: 'bg-red-100 text-red-700',
   };
 
@@ -286,8 +332,8 @@ export default function Producao() {
             <div className="text-2xl font-black text-[#3498db]">{colunasKanban['Em Andamento'].length}</div>
           </div>
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#1B9C85]">
-            <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Concluídas</h3>
-            <div className="text-2xl font-black text-[#1B9C85]">{colunasKanban['Concluída'].length}</div>
+            <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Entregues</h3>
+            <div className="text-2xl font-black text-[#1B9C85]">{colunasKanban['Entregue'].length}</div>
           </div>
         </div>
 

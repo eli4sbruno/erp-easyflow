@@ -11,12 +11,17 @@ const CheckCircleIcon = () => <svg className="w-4 h-4" fill="none" stroke="curre
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
+const isCancelado = (status) => {
+  const st = String(status || '').trim().toLowerCase();
+  return st === 'cancelado' || st === 'cancelada' || st === 'estornado';
+};
+
 export default function Financeiro() {
   const [transacoes, setTransacoes] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [filtroTipo, setFiltroTipo] = useState('todos'); // "todos" | "receita" | "despesa"
-  const [filtroStatus, setFiltroStatus] = useState('todos'); // "todos" | "Pago" | "Pendente"
+  const [filtroStatus, setFiltroStatus] = useState('todos'); // "todos" | "Pago" | "Pendente" | "Cancelado"
   const [isModalOpen, setIsModalOpen] = useState(false);
   const syncTimeoutRef = useRef(null);
 
@@ -94,6 +99,8 @@ export default function Financeiro() {
     let despesasPendentes = 0;
 
     for (const t of transacoes) {
+      if (isCancelado(t.status)) continue;
+
       const valor = Number(t.valor || 0);
       const isPago = t.status === 'Pago';
       if (t.tipo === 'receita') {
@@ -232,6 +239,7 @@ export default function Financeiro() {
               { id: 'todos', label: 'Qualquer Status' },
               { id: 'Pago', label: 'Pago' },
               { id: 'Pendente', label: 'Pendente' },
+              { id: 'Cancelado', label: 'Cancelado' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -275,9 +283,16 @@ export default function Financeiro() {
                 transacoesFiltradas.map((t) => {
                   const statusAtual = t.status || 'Pendente';
                   const isPago = statusAtual === 'Pago';
+                  const cancelado = isCancelado(statusAtual);
+
+                  const badgeStatus = cancelado
+                    ? 'bg-red-100 text-red-700'
+                    : isPago
+                      ? 'bg-blue-100 text-blue-700'
+                      : 'bg-amber-100 text-amber-700';
 
                   return (
-                    <tr key={t.id} className="hover:bg-slate-50 transition-colors">
+                    <tr key={t.id} className={`hover:bg-slate-50 transition-colors ${cancelado ? 'opacity-60' : ''}`}>
                       <td className="px-6 py-4 text-xs">
                         {t.data_vencimento ? new Date(`${t.data_vencimento}T00:00:00`).toLocaleDateString('pt-BR') : '---'}
                       </td>
@@ -299,17 +314,17 @@ export default function Financeiro() {
                           <div className="text-[11px] text-slate-400">{t.centro_custo}</div>
                         )}
                       </td>
-                      <td className={`px-6 py-4 font-bold ${t.tipo === 'receita' ? 'text-[#1B9C85]' : 'text-[#E74C3C]'}`}>
+                      <td className={`px-6 py-4 font-bold ${cancelado ? 'line-through text-slate-400' : t.tipo === 'receita' ? 'text-[#1B9C85]' : 'text-[#E74C3C]'}`}>
                         {t.tipo === 'despesa' ? `- ${formatMoeda(t.valor)}` : formatMoeda(t.valor)}
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${isPago ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>
+                        <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${badgeStatus}`}>
                           {statusAtual}
                         </span>
                       </td>
                       <td className="px-6 py-4 text-center">
                         <div className="inline-flex items-center gap-1.5">
-                          {!isPago && (
+                          {!isPago && !cancelado && (
                             <button
                               type="button"
                               onClick={() => marcarComoPago(t)}

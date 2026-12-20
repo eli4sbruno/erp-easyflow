@@ -16,7 +16,7 @@ import Configuracoes from "@/modules/configuracoes/Configuracoes";
 // 2. Import do nosso novo Layout (que já contém Sidebar e Header)
 import MainLayout from "@/components/common/MainLayout";
 
-const PRODUCAO_ATIVA = false;
+const PRODUCAO_ATIVA = true;
 
 export default function App() {
   const [session, setSession] = useState(null);

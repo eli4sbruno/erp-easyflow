@@ -37,6 +37,19 @@ const parseValorNumerico = (valor) => {
   return 0;
 };
 
+const parseMateriais = (raw) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
 const normalizarStatus = (status) =>
   (status || '').toString().trim().toLowerCase();
 
@@ -59,7 +72,6 @@ const getStatusBadgeClasses = (statusEfetivo) => {
 export default function Vendas() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [pedidoSelecionado, setPedidoSelecionado] = useState(null);
-
   const [menuAbertoId, setMenuAbertoId] = useState(null);
 
   const [pedidos, setPedidos] = useState([]);
@@ -169,21 +181,109 @@ export default function Vendas() {
     }
   };
 
+  // --- PASSO 3/4: CANCELAMENTO DE O.S. VINCULADA + ESTORNO DE MATERIAIS ---
+  const cancelarOrdensVinculadasVenda = async (vendaId) => {
+    const { data: ordens, error: erroBusca } = await supabase
+      .from('producao')
+      .select('id, status, materiais_utilizados')
+      .eq('venda_id', vendaId);
+
+    if (erroBusca) {
+      throw new Error(`Erro ao buscar O.S vinculadas: ${erroBusca.message}`);
+    }
+
+    const ativas = (ordens || []).filter((os) => os.status !== 'Cancelada');
+    for (const os of ativas) {
+      const materiais = parseMateriais(os.materiais_utilizados).filter(
+        (item) => item?.produto_id && Number(item?.qtd) > 0
+      );
+
+      for (const item of materiais) {
+        const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+          p_produto_id: item.produto_id,
+          p_delta: Math.abs(Number(item.qtd)),
+          p_origem_tipo: 'ESTORNO_PRODUCAO',
+          p_origem_id: String(os.id),
+          p_deposito_id: null,
+          p_idempotency_key: `os:${os.id}:item:${item.id}:estorno`,
+          p_observacao: `Estorno por cancelamento da venda #${vendaId} (O.S #${os.id})`,
+        });
+
+        if (erroLedger) {
+          throw new Error(`Erro ao estornar material da O.S #${os.id}: ${erroLedger.message}`);
+        }
+      }
+
+      const { error: erroUpdate } = await supabase
+        .from('producao')
+        .update({ status: 'Cancelada' })
+        .eq('id', os.id);
+
+      if (erroUpdate) {
+        throw new Error(`Erro ao cancelar O.S #${os.id}: ${erroUpdate.message}`);
+      }
+    }
+  };
+
+  // --- PASSO 4/4: CANCELAMENTO/ESTORNO FINANCEIRO VINCULADO ---
+  const cancelarFinanceiroVenda = async (vendaId) => {
+    const { data: lancamentos, error: erroBusca } = await supabase
+      .from('transacoes')
+      .select('id, status')
+      .eq('venda_id', vendaId);
+
+    if (erroBusca) {
+      throw new Error(`Erro ao buscar lançamentos financeiros: ${erroBusca.message}`);
+    }
+
+    const ativos = (lancamentos || []).filter((t) => {
+      const st = String(t.status || '').toLowerCase();
+      return st !== 'cancelado' && st !== 'cancelada' && st !== 'estornado';
+    });
+
+    if (ativos.length === 0) return;
+
+    const ids = ativos.map((t) => t.id);
+    const { error: erroUpdate } = await supabase
+      .from('transacoes')
+      .update({ status: 'Cancelado' })
+      .in('id', ids);
+
+    if (erroUpdate) {
+      throw new Error(`Erro ao cancelar lançamentos financeiros: ${erroUpdate.message}`);
+    }
+  };
+
   const apagarPedido = async (id) => {
     const pedidoAtual = pedidos.find(p => p.id === id);
     const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
 
     const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta venda?\n\nO status será alterado para 'Cancelada' e os itens vinculados serão estornados no estoque se já houver baixa. O histórico financeiro será mantido por questões de auditoria."
+      "Deseja realmente CANCELAR esta venda?\n\n" +
+      "• O status da venda será alterado para 'Cancelada'.\n" +
+      "• Itens baixados no estoque serão estornados no Ledger.\n" +
+      (pedidoAtual?.tem_os ? "• As O.S. vinculadas em Produção também serão marcadas como 'Cancelada' (com estorno de materiais).\n" : "")
     );
 
     if (!confirmacao) return;
+
+    const cancelarFin = window.confirm(
+      "Deseja também CANCELAR os lançamentos financeiros vinculados a esta venda?\n\n" +
+      "• Clique em OK para marcar as transações desta venda como 'Cancelado' (mantendo o histórico de auditoria).\n" +
+      "• Clique em Cancelar se preferir tratar o financeiro manualmente."
+    );
 
     setPedidos(prev => prev.filter(p => p.id !== id));
 
     try {
       if (isStatusEfetivado(statusAnterior)) {
         await estornarItensVendaNoLedger(id, `Estorno por cancelamento da venda #${id}`);
+      }
+
+      await cancelarOrdensVinculadasVenda(id);
+
+      if (cancelarFin) {
+        await cancelarFinanceiroVenda(id);
       }
 
       const { error } = await supabase.from('vendas').update({ status: 'Cancelada' }).eq('id', id);
@@ -193,8 +293,8 @@ export default function Vendas() {
         fetchPedidos({ silencioso: true });
       }
     } catch (err) {
-      console.error("Erro ao estornar venda no Ledger:", err);
-      alert(`Erro ao estornar estoque da venda: ${err.message}`);
+      console.error("Erro ao cancelar venda e vínculos:", err);
+      alert(`Erro durante o cancelamento: ${err.message}`);
       fetchPedidos({ silencioso: true });
     }
   };
@@ -373,7 +473,6 @@ export default function Vendas() {
 
                           {menuAbertoId === pedido.id && (
                             <div className="absolute right-14 top-1/2 -translate-y-1/2 w-48 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
-
                               <button
                                 type="button"
                                 onClick={() => { abrirEdicaoPedido(pedido); setMenuAbertoId(null); }}
@@ -399,7 +498,6 @@ export default function Vendas() {
                               >
                                 <TrashIcon /> Cancelar Venda
                               </button>
-
                             </div>
                           )}
                         </td>

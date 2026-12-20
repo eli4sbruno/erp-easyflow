@@ -3,7 +3,6 @@ import { supabase } from "@/supabaseClient";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
 import ImprimirReciboPDV from "./ImprimirReciboPDV";
 
-// Ícones básicos
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 const SearchIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -34,7 +33,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
   const [reciboData, setReciboData] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Cálculos do Carrinho
   const subtotal = carrinho.reduce((acc, item) => acc + (item.quantidade * item.preco_venda), 0);
   const desconto = Math.max(0, Number(descontoStr.toString().replace(/\./g, '').replace(',', '.')) || 0);
   const total = Math.max(0, subtotal - desconto);
@@ -86,7 +84,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     }
   }, [isOpen]);
 
-  // --- SISTEMA DE ATALHOS POR TECLADO ---
   useEffect(() => {
     if (!isOpen || showPagamento || reciboData) return;
 
@@ -132,7 +129,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, showPagamento, carrinho, reciboData, isSaving, showClientesDropdown]);
 
-  // --- SELETOR RÁPIDO DE CLIENTE ---
   const clientesFiltrados = clientesCadastrados.filter((c) => {
     const termo = (cliente || '').trim().toLowerCase();
     if (!termo || termo === 'cliente balcão') return true;
@@ -158,7 +154,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setShowClientesDropdown(false);
   };
 
-  // --- LÓGICA DE BUSCA COM PRÉVIA (Dropdown) ---
   const handleBuscaChange = async (e) => {
     const termo = e.target.value;
     setBusca(termo);
@@ -208,7 +203,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setTimeout(() => buscaInputRef.current?.focus(), 50);
   };
 
-  // --- CARRINHO E QUANTIDADES ---
   const adicionarAoCarrinho = (produto) => {
     setCarrinho(prev => {
       const existe = prev.find(item => item.id === produto.id);
@@ -233,7 +227,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setCarrinho(prev => prev.filter(item => item.id !== id));
   };
 
-  // --- LÓGICA DO CLIQUE CONTÍNUO (+ / -) ---
   const startChanging = (id, delta) => {
     alterarQuantidade(id, delta);
 
@@ -244,7 +237,30 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     }, 400);
   };
 
-  // --- GRAVAÇÃO DA VENDA, ITENS E BAIXA NO LEDGER ---
+  const vincularTransacoesPDV = async (userId, vendaId, descricaoBase, dataHoje) => {
+    const { data: pendentes, error: erroBusca } = await supabase
+      .from('transacoes')
+      .select('id')
+      .eq('user_id', userId)
+      .is('venda_id', null)
+      .eq('data_vencimento', dataHoje)
+      .ilike('descricao', `${descricaoBase}%`)
+      .order('created_at', { ascending: false })
+      .limit(5);
+
+    if (erroBusca || !pendentes || pendentes.length === 0) return;
+
+    const ids = pendentes.map((t) => t.id);
+    const { error: erroUpdate } = await supabase
+      .from('transacoes')
+      .update({ venda_id: vendaId })
+      .in('id', ids);
+
+    if (erroUpdate) {
+      console.warn('Aviso ao vincular venda_id nas transações do PDV:', erroUpdate.message);
+    }
+  };
+
   const confirmarVendaPDV = async () => {
     if (salvandoRef.current || isSaving || carrinho.length === 0) return;
     salvandoRef.current = true;
@@ -260,6 +276,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       const dataHoje = new Date().toISOString().split('T')[0];
       const resumoServicos = carrinho.map(item => `${item.quantidade}x ${item.nome}`).join(' | ');
       const nomeClienteFinal = (cliente || '').trim() || 'Cliente Balcão';
+      const descricaoBasePDV = `Venda Rápida (PDV) - ${carrinho.reduce((acc, item) => acc + item.quantidade, 0)} Itens`;
 
       const dadosVenda = {
         user_id: user.id,
@@ -267,7 +284,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         valor_total: total,
         desconto: desconto,
         condicao_pagamento: 'À Vista',
-        status: 'Concluído',
+        status: 'Entregue',
         vendedor: 'Caixa (PDV)',
         observacoes: observacao || `Cliente: ${nomeClienteFinal}`,
         data: dataHoje,
@@ -285,6 +302,8 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         alert(`Erro ao registrar venda no PDV: ${erroVenda.message}`);
         return;
       }
+
+      await vincularTransacoesPDV(user.id, vendaSalva.id, descricaoBasePDV, dataHoje);
 
       const payloadItens = carrinho.map(item => ({
         venda_id: vendaSalva.id,
@@ -354,7 +373,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             setShowClientesDropdown(false);
           }}
         >
-          {/* HEADER ALINHADO AO ERP */}
           <div className="bg-[#0F4C81] text-white px-6 py-4 flex justify-between items-center shrink-0">
             <div className="flex flex-wrap items-center gap-3">
               <div>
@@ -380,9 +398,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
           </div>
 
           <div className="flex flex-col lg:flex-row flex-1 overflow-hidden">
-            {/* COLUNA ESQUERDA: BUSCA E ITENS */}
             <div className="flex-1 flex flex-col p-5 gap-4 overflow-hidden">
-              {/* BARRA DE BUSCA */}
               <div className="relative shrink-0">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                   <SearchIcon />
@@ -397,7 +413,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                   className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-xl text-sm font-medium text-slate-800 placeholder:text-slate-400 shadow-xs focus:outline-none focus:border-[#1B9C85] focus:ring-2 focus:ring-[#1B9C85]/20 transition-all"
                 />
 
-                {/* DROPDOWN DE SUGESTÕES */}
                 {showSugestoes && sugestoes.length > 0 && (
                   <div className="absolute top-full left-0 w-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl z-[100] max-h-64 overflow-y-auto divide-y divide-slate-100">
                     {sugestoes.map(prod => (
@@ -424,7 +439,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                 )}
               </div>
 
-              {/* TABELA DE ITENS */}
               <div className="flex-1 bg-white border border-slate-200/90 rounded-xl shadow-xs overflow-hidden flex flex-col">
                 <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-white">
                   <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Itens do Carrinho</span>
@@ -511,10 +525,8 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
               </div>
             </div>
 
-            {/* COLUNA DIREITA: FECHAMENTO DO CAIXA */}
             <div className="w-full lg:w-96 bg-white border-t lg:border-t-0 lg:border-l border-slate-200/90 p-5 flex flex-col justify-between shrink-0">
               <div className="space-y-4">
-                {/* SELETOR RÁPIDO DE CLIENTE CADASTRADO + TEXTO LIVRE */}
                 <div className="relative" onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center justify-between mb-1.5">
                     <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">Cliente</label>
@@ -644,7 +656,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         </div>
       </div>
 
-      {/* INTEGRAÇÃO COM O MODAL DE PAGAMENTO */}
       {showPagamento && (
         <ModalPagamento
           isOpen={showPagamento}
@@ -660,7 +671,6 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         />
       )}
 
-      {/* RECIBO TÉRMICO */}
       {reciboData && (
         <ImprimirReciboPDV
           dadosRecibo={reciboData}

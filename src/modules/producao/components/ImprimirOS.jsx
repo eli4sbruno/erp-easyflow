@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { supabase } from '@/supabaseClient';
 
 const formatDataLocal = (valor) => {
@@ -10,60 +11,135 @@ const formatDataLocal = (valor) => {
   return Number.isNaN(d.getTime()) ? 'A Combinar' : d.toLocaleDateString('pt-BR');
 };
 
+const parseMateriais = (raw) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
 export default function ImprimirOS({ os, onClose }) {
   const [empresa, setEmpresa] = useState(null);
-  const [carregouEmpresa, setCarregouEmpresa] = useState(false);
+  const [prontoParaImprimir, setProntoParaImprimir] = useState(false);
+  const disparouRef = useRef(false);
 
   useEffect(() => {
     if (!os) return;
     let ativo = true;
+    disparouRef.current = false;
+    setProntoParaImprimir(false);
 
-    const executar = async () => {
-      const { data } = await supabase
+    const carregarEmpresa = async () => {
+      const { data, error } = await supabase
         .from('configuracoes_empresa')
         .select('*')
         .limit(1)
         .maybeSingle();
 
-      if (ativo) {
-        setEmpresa(data || {});
-        setCarregouEmpresa(true);
+      if (!ativo) return;
+      if (error) {
+        console.warn('Aviso ao carregar configuracoes_empresa:', error.message);
       }
-
-      setTimeout(() => {
-        window.print();
-        if (ativo && onClose) onClose();
-      }, 400);
+      setEmpresa(data || {});
+      setProntoParaImprimir(true);
     };
 
-    executar();
+    carregarEmpresa();
     return () => {
       ativo = false;
     };
-  }, [os, onClose]);
+  }, [os]);
 
-  if (!os || !carregouEmpresa) return null;
+  useEffect(() => {
+    if (!os || !prontoParaImprimir || disparouRef.current) return;
+    disparouRef.current = true;
 
-  let materiais = [];
-  if (typeof os.materiais_utilizados === 'string') {
-    try {
-      const parsed = JSON.parse(os.materiais_utilizados);
-      materiais = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      materiais = [];
-    }
-  } else if (Array.isArray(os.materiais_utilizados)) {
-    materiais = os.materiais_utilizados;
-  }
+    const timerPrint = setTimeout(() => {
+      requestAnimationFrame(() => {
+        window.print();
+      });
+    }, 450);
+
+    return () => {
+      clearTimeout(timerPrint);
+    };
+  }, [os, prontoParaImprimir]);
+
+  if (!os || !prontoParaImprimir || typeof document === 'undefined') return null;
 
   const empresaInfo = empresa || {};
+  const materiais = parseMateriais(os.materiais_utilizados);
 
-  return (
-    <div className="fixed inset-0 bg-white z-[99999] flex flex-col p-8 text-black print:block hidden font-sans">
+  const conteudo = (
+    <div className="os-print-overlay fixed inset-0 bg-white z-[99999] flex flex-col p-8 text-black font-sans overflow-auto">
+      <style>{`
+        @media print {
+          html, body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          body > *:not(.os-print-portal) {
+            display: none !important;
+          }
+          .os-print-portal,
+          .os-print-overlay {
+            position: static !important;
+            inset: auto !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            height: auto !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            z-index: auto !important;
+          }
+          .os-print-acoes {
+            display: none !important;
+          }
+          @page {
+            size: A4 portrait;
+            margin: 12mm;
+          }
+        }
+      `}</style>
+
+      {/* Barra discreta apenas na tela (oculta no papel) */}
+      <div className="os-print-acoes flex justify-end gap-2 mb-4 pb-3 border-b border-slate-200">
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="px-4 py-1.5 rounded-lg bg-[#0F4C81] text-white text-xs font-bold hover:bg-[#0a3863]"
+        >
+          Imprimir novamente
+        </button>
+        <button
+          type="button"
+          onClick={() => onClose?.()}
+          className="px-4 py-1.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold hover:bg-slate-200"
+        >
+          Fechar
+        </button>
+      </div>
+
+      {/* CABEÇALHO */}
       <div className="flex justify-between items-start border-b-2 border-black pb-6 mb-6">
         <div className="flex gap-6 items-center">
           {empresaInfo.logo_url && (
-            <img src={empresaInfo.logo_url} alt="Logo" className="w-32 object-contain" />
+            <img
+              src={empresaInfo.logo_url}
+              alt="Logo"
+              className="w-32 max-h-20 object-contain"
+            />
           )}
           <div>
             <h1 className="text-2xl font-black uppercase">
@@ -85,6 +161,7 @@ export default function ImprimirOS({ os, onClose }) {
         </div>
       </div>
 
+      {/* DADOS DO CLIENTE E PRAZOS */}
       <div className="grid grid-cols-2 gap-6 mb-6">
         <div className="border border-black p-4 rounded-lg">
           <h3 className="text-xs font-bold uppercase mb-2 border-b border-gray-300 pb-1">
@@ -114,12 +191,13 @@ export default function ImprimirOS({ os, onClose }) {
         </div>
       </div>
 
+      {/* DESCRITIVO */}
       <div className="border border-black p-4 rounded-lg mb-6 flex-1">
         <h3 className="text-xs font-bold uppercase mb-2 border-b border-gray-300 pb-1">
           Descritivo do Serviço / Observações
         </h3>
         <p className="text-base whitespace-pre-wrap">
-          {os.descricao_solicitacao || os.descricao}
+          {os.descricao_solicitacao || os.descricao || '---'}
         </p>
 
         {os.observacoes && (
@@ -130,6 +208,7 @@ export default function ImprimirOS({ os, onClose }) {
         )}
       </div>
 
+      {/* MATERIAIS */}
       {materiais.length > 0 && (
         <div className="mb-6">
           <h3 className="text-xs font-bold uppercase mb-2">Materiais Listados para Saída:</h3>
@@ -142,7 +221,7 @@ export default function ImprimirOS({ os, onClose }) {
             </thead>
             <tbody>
               {materiais.map((item, idx) => (
-                <tr key={idx}>
+                <tr key={item.id || idx}>
                   <td className="border border-black p-2">{item.descricao}</td>
                   <td className="border border-black p-2 text-center font-bold">{item.qtd}</td>
                 </tr>
@@ -152,6 +231,7 @@ export default function ImprimirOS({ os, onClose }) {
         </div>
       )}
 
+      {/* ASSINATURAS */}
       <div className="mt-auto grid grid-cols-2 gap-8 pt-12">
         <div className="text-center">
           <div className="border-t border-black w-full pt-2">
@@ -167,5 +247,10 @@ export default function ImprimirOS({ os, onClose }) {
         </div>
       </div>
     </div>
+  );
+
+  return createPortal(
+    <div className="os-print-portal">{conteudo}</div>,
+    document.body
   );
 }
