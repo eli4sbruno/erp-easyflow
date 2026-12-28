@@ -1,7 +1,8 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient } from '@supabase/supabase-js';
 
-// Substitua pelas suas credenciais reais do Supabase
-const supabaseUrl = 'https://fmcwqvaucehrurnachkz.supabase.co'
-const supabaseKey = 'sb_publishable_RclBtzNpo31qCF98eWl_iw_6JwcggKU'
+const supabaseUrl =
+  import.meta.env.VITE_SUPABASE_URL || 'https://fmcwqvaucehrurnachkz.supabase.co';
+const supabaseKey =
+  import.meta.env.VITE_SUPABASE_ANON_KEY || 'sb_publishable_RclBtzNpo31qCF98eWl_iw_6JwcggKU';
 
-export const supabase = createClient(supabaseUrl, supabaseKey)
+export const supabase = createClient(supabaseUrl, supabaseKey);

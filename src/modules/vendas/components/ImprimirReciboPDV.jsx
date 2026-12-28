@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/supabaseClient';
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
@@ -14,24 +14,52 @@ const formatarNumeroRecibo = (dados) => {
 
 export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
   const [empresa, setEmpresa] = useState(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     let ativo = true;
+    let printTimer = null;
+    let fallbackTimer = null;
+    let fechado = false;
+
+    const finalizar = () => {
+      if (fechado || !ativo) return;
+      fechado = true;
+      window.removeEventListener('afterprint', finalizar);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      onCloseRef.current && onCloseRef.current();
+    };
 
     const fetchEmpresa = async () => {
-      const { data } = await supabase
-        .from('configuracoes_empresa')
-        .select('*')
-        .limit(1)
-        .maybeSingle();
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase
+          .from('configuracoes_empresa')
+          .select('nome_empresa, documento, telefone, email_contato, logo_url')
+          .limit(1);
+        if (user?.id) query = query.eq('user_id', user.id);
 
-      if (!ativo) return;
-      setEmpresa(data || {});
-
-      setTimeout(() => {
+        const { data, error } = await query.maybeSingle();
         if (!ativo) return;
+        if (error) {
+          console.warn('Aviso ao carregar configuracoes_empresa para recibo:', error.message);
+        }
+        setEmpresa(data || {});
+      } catch (err) {
+        console.error('Erro ao buscar dados da empresa para recibo:', err);
+        if (!ativo) return;
+        setEmpresa({});
+      }
+
+      printTimer = setTimeout(() => {
+        if (!ativo) return;
+        window.addEventListener('afterprint', finalizar, { once: true });
         window.print();
-        onClose && onClose();
+        fallbackTimer = setTimeout(finalizar, 1500);
       }, 350);
     };
 
@@ -41,8 +69,11 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
 
     return () => {
       ativo = false;
+      if (printTimer) clearTimeout(printTimer);
+      if (fallbackTimer) clearTimeout(fallbackTimer);
+      window.removeEventListener('afterprint', finalizar);
     };
-  }, [dadosRecibo, onClose]);
+  }, [dadosRecibo]);
 
   if (!dadosRecibo || !empresa) return null;
 
@@ -83,7 +114,7 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
 
       <div
         id="cupom-fiscal-pdv"
-        className="fixed inset-0 bg-white z-[99999] flex flex-col items-center hidden print:block text-black font-mono"
+        className="fixed inset-0 bg-white z-[99999] hidden print:block text-black font-mono"
       >
         <div className="w-[80mm] p-2 mx-auto">
 
@@ -93,9 +124,9 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
               <img src={empresa.logo_url} alt="Logo" className="max-h-12 mx-auto mb-2 grayscale" />
             )}
             <h1 className="font-bold text-sm uppercase">{empresa.nome_empresa || 'MINHA EMPRESA'}</h1>
-            <p className="text-[10px]">CNPJ: {empresa.documento || '00.000.000/0001-00'}</p>
-            <p className="text-[10px]">{empresa.logradouro || 'Rua'}, {empresa.numero || 'SN'}</p>
-            <p className="text-[10px]">{empresa.telefone || '(00) 0000-0000'}</p>
+            <p className="text-[10px]">CNPJ: {empresa.documento || '---'}</p>
+            {empresa.telefone && <p className="text-[10px]">Tel: {empresa.telefone}</p>}
+            {empresa.email_contato && <p className="text-[10px]">{empresa.email_contato}</p>}
           </div>
 
           <div className="border-b border-dashed border-black my-2"></div>
@@ -115,7 +146,7 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
               <span>VLR TOTAL</span>
             </div>
 
-            {dadosRecibo.itens.map((item, i) => (
+            {(dadosRecibo.itens || []).map((item, i) => (
               <div key={i} className="text-[10px] mb-2">
                 <div className="truncate font-semibold">{item.nome}</div>
                 <div className="flex justify-between">

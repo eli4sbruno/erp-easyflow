@@ -29,7 +29,8 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
   // Estado que controla se a sidebar está expandida ou minimizada (Apenas Desktop)
   const [isMinimized, setIsMinimized] = useState(false);
 
-  const activeRoute = location.pathname.substring(1) || 'dashboard';
+  const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
+  const colapsada = isMinimized && !isMobileOpen;
 
   return (
     <>
@@ -60,15 +61,15 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
         </button>
 
         {/* HEADER DA SIDEBAR */}
-        <div className={`h-16 bg-[#0F4C81] text-white flex items-center justify-center font-bold tracking-wider border-b border-[#1B263B] shadow-sm shrink-0 transition-all overflow-hidden ${isMinimized ? 'text-sm px-2' : 'text-xl'}`}>
-          {isMinimized ? 'ERP' : 'ERP EASYFLOW'}
+        <div className={`h-16 bg-[#0F4C81] text-white flex items-center justify-center font-bold tracking-wider border-b border-[#1B263B] shadow-sm shrink-0 transition-all overflow-hidden ${colapsada ? 'text-sm px-2' : 'text-xl'}`}>
+          {colapsada ? 'ERP' : 'ERP EASYFLOW'}
         </div>
 
         {/* NAVEGAÇÃO / LINKS */}
         <nav className="flex-1 px-3 py-6 space-y-2 overflow-y-auto overflow-x-hidden custom-scrollbar">
 
           {/* Título de Seção Inteligente */}
-          {isMinimized ? (
+          {colapsada ? (
             <div className="text-[10px] font-bold text-slate-500 text-center mb-4 border-b border-slate-700 pb-2">MENU</div>
           ) : (
             <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4 ml-3 whitespace-nowrap">Menu Principal</div>
@@ -81,10 +82,10 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
                 navigate(`/${item.id}`);
                 setMobileOpen(false);
               }}
-              title={isMinimized ? item.label : ""} // Dica flutuante (tooltip) quando fechado
+              title={colapsada ? item.label : ""} // Dica flutuante (tooltip) quando fechado
               className={`
                 w-full flex items-center py-3 rounded-lg transition-all duration-200
-                ${isMinimized ? 'justify-center px-0' : 'px-4 space-x-3'}
+                ${colapsada ? 'justify-center px-0' : 'px-4 space-x-3'}
                 ${activeRoute === item.id
                   ? 'bg-[#1B9C85] text-white shadow-md'
                   : 'hover:bg-slate-800 hover:text-white'
@@ -94,18 +95,18 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
               <div className="flex items-center justify-center shrink-0">
                 <item.icon />
               </div>
-              {!isMinimized && <span className="font-medium text-sm whitespace-nowrap">{item.label}</span>}
+              {!colapsada && <span className="font-medium text-sm whitespace-nowrap">{item.label}</span>}
             </button>
           ))}
         </nav>
 
         {/* ÁREA DO USUÁRIO E LOGOUT */}
-        <div className={`p-4 border-t border-slate-700 shrink-0 flex ${isMinimized ? 'flex-col items-center gap-3' : 'items-center space-x-3'}`}>
+        <div className={`p-4 border-t border-slate-700 shrink-0 flex ${colapsada ? 'flex-col items-center gap-3' : 'items-center space-x-3'}`}>
           <div className="w-10 h-10 rounded-full bg-slate-700 flex items-center justify-center text-white shrink-0 font-bold" title={session?.user?.email}>
             {session?.user?.email?.substring(0, 2).toUpperCase() || 'US'}
           </div>
 
-          {isMinimized ? (
+          {colapsada ? (
             // Logout quando minimizado (Apenas o ícone para caber)
             <button
               onClick={handleLogout}

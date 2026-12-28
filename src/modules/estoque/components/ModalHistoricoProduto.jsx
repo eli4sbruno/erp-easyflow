@@ -3,46 +3,80 @@ import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
 
 const LABELS_ORIGEM = {
+  COMPRA_FORNECEDOR: "Compra de fornecedor",
+  DEVOLUCAO_CLIENTE: "Devolução de cliente",
+  PRODUCAO_INTERNA: "Produção interna",
+  AJUSTE_POSITIVO: "Ajuste positivo",
+  AJUSTE_ENTRADA: "Entrada Manual",
+  BONIFICACAO: "Bonificação",
+  TRANSFERENCIA_ENTRADA: "Transferência (entrada)",
   VENDA: "Venda",
+  VENDA_REALIZADA: "Venda realizada",
   ESTORNO_VENDA: "Estorno de Venda",
+  CONSUMO_PRODUCAO: "Consumo na produção",
+  PRODUCAO: "Consumo em O.S",
+  ESTORNO_PRODUCAO: "Estorno de O.S",
   PRODUCAO_CONSUMO: "Consumo em O.S",
   PRODUCAO_ESTORNO: "Estorno de O.S",
-  AJUSTE_ENTRADA: "Entrada Manual",
+  PERDA_AVARIA: "Perda ou avaria",
+  USO_INTERNO: "Uso interno",
+  AJUSTE_NEGATIVO: "Ajuste negativo",
   AJUSTE_SAIDA: "Saída Manual",
+  TRANSFERENCIA_SAIDA: "Transferência (saída)",
+  DEVOLUCAO_FORNECEDOR: "Devolução ao fornecedor",
   INATIVACAO: "Inativação do Item",
   INVENTARIO: "Ajuste de Inventário",
 };
 
-export default function ModalHistoricoProduto({ isOpen, onClose, produto }) {
+export default function ModalHistoricoProduto({ isOpen, onClose, produto, refreshKey = 0 }) {
   const [historico, setHistorico] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [erro, setErro] = useState("");
 
-  const buscarHistorico = useCallback(async () => {
-    if (!produto?.id) return;
+  const produtoId = produto?.id;
+
+  const buscarHistorico = useCallback(async (ativoRef) => {
+    if (!produtoId) return;
     setIsLoading(true);
+    setErro("");
 
-    const { data, error } = await supabase
-      .from("estoque_ledger")
-      .select("id, delta, origem_tipo, origem_id, observacao, created_at, depositos(nome)")
-      .eq("produto_id", produto.id)
-      .order("created_at", { ascending: false });
+    try {
+      const { data, error } = await supabase
+        .from("estoque_ledger")
+        .select("id, delta, origem_tipo, origem_id, observacao, created_at, depositos(nome)")
+        .eq("produto_id", produtoId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
 
-    if (error) {
-      console.error("Erro ao buscar extrato no Ledger:", error);
-    } else {
-      setHistorico(data || []);
+      if (!ativoRef.current) return;
+
+      if (error) {
+        console.error("Erro ao buscar extrato no Ledger:", error);
+        setErro(error.message || "Erro ao carregar histórico do produto.");
+      } else {
+        setHistorico(data || []);
+      }
+    } catch (err) {
+      if (!ativoRef.current) return;
+      console.error("Erro inesperado ao buscar extrato no Ledger:", err);
+      setErro(err?.message || "Erro de conexão ao carregar histórico.");
+    } finally {
+      if (ativoRef.current) setIsLoading(false);
     }
-
-    setIsLoading(false);
-  }, [produto?.id]);
+  }, [produtoId]);
 
   useEffect(() => {
+    const ativoRef = { current: true };
     if (isOpen && produto) {
-      buscarHistorico();
+      buscarHistorico(ativoRef);
     } else {
       setHistorico([]);
+      setErro("");
     }
-  }, [isOpen, produto, buscarHistorico]);
+    return () => {
+      ativoRef.current = false;
+    };
+  }, [isOpen, produto, buscarHistorico, refreshKey]);
 
   if (!produto) return null;
 
@@ -78,6 +112,10 @@ export default function ModalHistoricoProduto({ isOpen, onClose, produto }) {
         <div className="p-6 overflow-y-auto custom-scrollbar flex-1 bg-slate-50/50">
           {isLoading ? (
             <div className="text-center py-8 text-slate-500">Buscando eventos do ledger...</div>
+          ) : erro ? (
+            <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700 text-center">
+              {erro}
+            </div>
           ) : historico.length === 0 ? (
             <div className="text-center py-12 text-slate-400 flex flex-col items-center">
               <svg className="w-12 h-12 mb-3 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">

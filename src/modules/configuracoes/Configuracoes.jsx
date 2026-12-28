@@ -1,4 +1,3 @@
-"use client";
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 
@@ -50,10 +49,11 @@ const formatarTelefone = (value) => {
 
 export default function Configuracoes({ onLogoUpdate }) {
   const [abaAtiva, setAbaAtiva] = useState('Geral');
-  
+
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [mensagemSucesso, setMensagemSucesso] = useState(false);
+  const [erroCarga, setErroCarga] = useState('');
 
   // Estados - Geral
   const [nomeEmpresa, setNomeEmpresa] = useState('');
@@ -66,97 +66,122 @@ export default function Configuracoes({ onLogoUpdate }) {
   const [formatoData, setFormatoData] = useState('DD/MM/YYYY');
   const [logoPreview, setLogoPreview] = useState(null);
   const fileInputRef = useRef(null);
-
-  // Estados - Financeiro
-  const [senhaCertificado, setSenhaCertificado] = useState('');
-  const [regimeTributario, setRegimeTributario] = useState('Simples Nacional');
-  const [gatewayPagamento, setGatewayPagamento] = useState('Mercado Pago');
-  const [gatewayToken, setGatewayToken] = useState('');
+  const sucessoTimeoutRef = useRef(null);
 
   useEffect(() => {
     fetchConfiguracoes();
+    return () => {
+      if (sucessoTimeoutRef.current) clearTimeout(sucessoTimeoutRef.current);
+    };
   }, []);
 
   const fetchConfiguracoes = async () => {
     setIsLoading(true);
-    const { data: { user } } = await supabase.auth.getUser();
-    
-    if (user) {
-      const { data, error } = await supabase
-        .from('configuracoes_empresa')
-        .select('*')
-        .eq('user_id', user.id)
-        .maybeSingle();
+    setErroCarga('');
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
 
-      if (data) {
-        setNomeEmpresa(data.nome_empresa || '');
-        // Já traz do banco formatado
-        setDocumento(formatarDocumento(data.documento || ''));
-        setInscricaoEstadual(data.inscricao_estadual || '');
-        // Já traz do banco formatado
-        setTelefone(formatarTelefone(data.telefone || ''));
-        setEmailContato(data.email_contato || '');
-        setMoeda(data.moeda || 'BRL');
-        setFusoHorario(data.fuso_horario || 'America/Sao_Paulo');
-        setFormatoData(data.formato_data || 'DD/MM/YYYY');
-        if (data.logo_url) setLogoPreview(data.logo_url);
-        
-        setSenhaCertificado(data.certificado_senha || '');
-        setRegimeTributario(data.regime_tributario || 'Simples Nacional');
-        setGatewayPagamento(data.gateway_pagamento || 'Mercado Pago');
-        setGatewayToken(data.gateway_token || '');
+      if (user) {
+        const { data, error } = await supabase
+          .from('configuracoes_empresa')
+          .select('nome_empresa, documento, inscricao_estadual, telefone, email_contato, moeda, fuso_horario, formato_data, logo_url')
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (error) {
+          console.error('Erro ao carregar configurações:', error);
+          setErroCarga('Não foi possível carregar as configurações atuais. Recarregue antes de salvar para evitar sobrescrita.');
+          return;
+        }
+
+        if (data) {
+          setNomeEmpresa(data.nome_empresa || '');
+          setDocumento(formatarDocumento(data.documento || ''));
+          setInscricaoEstadual(data.inscricao_estadual || '');
+          setTelefone(formatarTelefone(data.telefone || ''));
+          setEmailContato(data.email_contato || '');
+          setMoeda(data.moeda || 'BRL');
+          setFusoHorario(data.fuso_horario || 'America/Sao_Paulo');
+          setFormatoData(data.formato_data || 'DD/MM/YYYY');
+          if (data.logo_url) setLogoPreview(data.logo_url);
+        }
       }
+    } catch (err) {
+      console.error('Erro de conexão ao carregar configurações:', err);
+      setErroCarga('Erro de conexão ao carregar as configurações.');
+    } finally {
+      setIsLoading(false);
     }
-    setIsLoading(false);
   };
 
   const handleFileChange = (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 1024 * 1024) { 
+      if (!file.type.startsWith('image/')) {
+        alert("Selecione um arquivo de imagem válido (PNG, JPG ou WebP).");
+        e.target.value = '';
+        return;
+      }
+      if (file.size > 1024 * 1024) {
         alert("A imagem é muito grande. Escolha uma logo com menos de 1MB.");
+        e.target.value = '';
         return;
       }
       const reader = new FileReader();
       reader.onloadend = () => {
-        setLogoPreview(reader.result); 
+        setLogoPreview(reader.result);
       };
       reader.readAsDataURL(file);
     }
   };
 
   const handleSalvarGeral = async () => {
+    if (isSaving) return;
+    if (erroCarga) {
+      alert("Recarregue a página antes de salvar para não sobrescrever os dados existentes da empresa.");
+      return;
+    }
+
     setIsSaving(true);
     setMensagemSucesso(false);
-    
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { alert("Sessão expirada."); setIsSaving(false); return; }
 
-    const configData = {
-      user_id: user.id,
-      nome_empresa: nomeEmpresa,
-      // Salva no banco apenas os números para manter a integridade dos dados
-      documento: documento.replace(/\D/g, ''),
-      inscricao_estadual: inscricaoEstadual,
-      telefone: telefone.replace(/\D/g, ''),
-      email_contato: emailContato,
-      moeda: moeda,
-      fuso_horario: fusoHorario,
-      formato_data: formatoData,
-      logo_url: logoPreview, 
-      updated_at: new Date().toISOString()
-    };
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        alert("Sessão expirada.");
+        return;
+      }
 
-    const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
+      const configData = {
+        user_id: user.id,
+        nome_empresa: nomeEmpresa,
+        documento: documento.replace(/\D/g, ''),
+        inscricao_estadual: inscricaoEstadual,
+        telefone: telefone.replace(/\D/g, ''),
+        email_contato: emailContato,
+        moeda: moeda,
+        fuso_horario: fusoHorario,
+        formato_data: formatoData,
+        logo_url: logoPreview,
+        updated_at: new Date().toISOString()
+      };
 
-    setIsSaving(false);
-    if (error) {
-      console.error('Erro ao guardar configurações:', error);
-      alert(`Erro do banco de dados: ${error.message || error.details}`);
-    } else {
-      setMensagemSucesso(true);
-      if (onLogoUpdate) onLogoUpdate(logoPreview); 
-      setTimeout(() => setMensagemSucesso(false), 3000);
+      const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
+
+      if (error) {
+        console.error('Erro ao guardar configurações:', error);
+        alert(`Erro do banco de dados: ${error.message || error.details}`);
+      } else {
+        setMensagemSucesso(true);
+        if (onLogoUpdate) onLogoUpdate(logoPreview);
+        if (sucessoTimeoutRef.current) clearTimeout(sucessoTimeoutRef.current);
+        sucessoTimeoutRef.current = setTimeout(() => setMensagemSucesso(false), 3000);
+      }
+    } catch (err) {
+      console.error('Erro inesperado ao salvar configurações:', err);
+      alert(`Erro inesperado: ${err.message}`);
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -181,6 +206,19 @@ export default function Configuracoes({ onLogoUpdate }) {
         <h1 className="text-3xl font-bold text-slate-800 tracking-tight">Configurações do Sistema</h1>
         <p className="text-slate-500 font-medium mt-2 text-sm">Faça a gestão dos dados da sua empresa e preferências de cada módulo.</p>
       </div>
+
+      {erroCarga && (
+        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium flex items-center justify-between gap-4">
+          <span>{erroCarga}</span>
+          <button
+            type="button"
+            onClick={fetchConfiguracoes}
+            className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 transition-colors shrink-0"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-col md:flex-row gap-8 items-start">
         

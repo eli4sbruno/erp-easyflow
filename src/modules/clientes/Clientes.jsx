@@ -1,4 +1,3 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { supabase } from "@/supabaseClient";
@@ -46,6 +45,7 @@ export default function Clientes() {
   const [viewMode, setViewMode] = useState('tabela');
   const [clienteAtivo, setClienteAtivo] = useState(null);
   const [clienteParaEditar, setClienteParaEditar] = useState(null);
+  const [estagioNovoCliente, setEstagioNovoCliente] = useState('Prospecção');
   const [isNovoClienteOpen, setIsNovoClienteOpen] = useState(false);
   const [clientes, setClientes] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -61,7 +61,7 @@ export default function Clientes() {
 
     const limite30DiasIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-    const [{ data, error }, { data: vendasRecentes }] = await Promise.all([
+    const [{ data, error }, { data: vendasRecentes, error: erroVendas }] = await Promise.all([
       supabase
         .from('clientes')
         .select('*')
@@ -74,6 +74,10 @@ export default function Clientes() {
         .not('cliente_id', 'is', null),
     ]);
 
+    if (erroVendas) {
+      console.error("Erro ao buscar vendas recentes de clientes:", erroVendas);
+    }
+
     if (error) {
       console.error("Erro ao buscar clientes:", error);
     } else {
@@ -83,20 +87,23 @@ export default function Clientes() {
           .map((v) => String(v.cliente_id))
       );
 
-      setClientes(
-        (data || []).map((c) => {
-          const estagio_funil = c.estagio_funil || 'Prospecção';
-          const status_temperatura = calcularTemperaturaCliente(
-            { ...c, estagio_funil },
-            clientesComVendaRecente
-          );
-          return {
-            ...c,
-            estagio_funil,
-            status_temperatura,
-            tags: c.tags || [],
-          };
-        })
+      const listaNormalizada = (data || []).map((c) => {
+        const estagio_funil = c.estagio_funil || 'Prospecção';
+        const status_temperatura = calcularTemperaturaCliente(
+          { ...c, estagio_funil },
+          clientesComVendaRecente
+        );
+        return {
+          ...c,
+          estagio_funil,
+          status_temperatura,
+          tags: c.tags || [],
+        };
+      });
+
+      setClientes(listaNormalizada);
+      setClienteAtivo((atual) =>
+        atual ? listaNormalizada.find((item) => item.id === atual.id) || atual : null
       );
     }
 
@@ -175,7 +182,8 @@ export default function Clientes() {
 
   const onDragEnd = async (result) => {
     if (!result.destination) return;
-    const { draggableId, destination } = result;
+    const { draggableId, source, destination } = result;
+    if (destination.droppableId === source.droppableId) return;
     await aplicarMudancaEstagio(draggableId, destination.droppableId);
   };
 
@@ -249,16 +257,22 @@ export default function Clientes() {
     ({ Quente: 'bg-green-500', Morno: 'bg-yellow-500', Frio: 'bg-blue-400' }[status] ||
     'bg-slate-300');
 
-  const abrirWhatsApp = (tel) =>
-    tel && window.open(`https://wa.me/55${tel.replace(/\D/g, '')}`, '_blank');
+  const abrirWhatsApp = (tel) => {
+    const digitos = String(tel || '').replace(/\D/g, '');
+    if (!digitos) return;
+    const comDdi = digitos.startsWith('55') && digitos.length >= 12 ? digitos : `55${digitos}`;
+    window.open(`https://wa.me/${comDdi}`, '_blank');
+  };
 
   const abrirEdicao = (cliente) => {
     setClienteParaEditar(cliente);
+    setEstagioNovoCliente(cliente?.estagio_funil || 'Prospecção');
     setIsNovoClienteOpen(true);
   };
 
-  const abrirNovoCliente = () => {
+  const abrirNovoCliente = (estagio = 'Prospecção') => {
     setClienteParaEditar(null);
+    setEstagioNovoCliente(typeof estagio === 'string' ? estagio : 'Prospecção');
     setIsNovoClienteOpen(true);
   };
 
@@ -610,7 +624,7 @@ export default function Clientes() {
 
                         <div
                           className="w-full mt-2 text-left py-2 px-2 text-slate-400 text-xs font-medium hover:text-slate-600 hover:bg-slate-200 rounded cursor-pointer transition-colors"
-                          onClick={abrirNovoCliente}
+                          onClick={() => abrirNovoCliente(estagio)}
                         >
                           + Adicionar cliente
                         </div>
@@ -632,6 +646,7 @@ export default function Clientes() {
         onClose={() => setIsNovoClienteOpen(false)}
         onSuccess={() => fetchClientes({ silencioso: true })}
         clienteParaEditar={clienteParaEditar}
+        estagioPadrao={estagioNovoCliente}
       />
     </div>
   );

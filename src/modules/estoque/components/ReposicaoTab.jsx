@@ -16,7 +16,7 @@ function formatarMoeda(valor) {
   });
 }
 
-export function ReposicaoTab({ refreshKey = 0, onMoverProduto }) {
+export function ReposicaoTab({ refreshKey = 0, produtos = [], onMoverProduto }) {
   const [itens, setItens] = useState([]);
   const [loading, setLoading] = useState(true);
   const [erro, setErro] = useState("");
@@ -28,7 +28,15 @@ export function ReposicaoTab({ refreshKey = 0, onMoverProduto }) {
 
     buscarItensReposicao()
       .then((dados) => {
-        if (ativo) setItens(Array.isArray(dados) ? dados : []);
+        if (!ativo) return;
+        const lista = Array.isArray(dados) ? [...dados] : [];
+        lista.sort((a, b) => {
+          const rA = String(a.status_reposicao || "").trim().toLowerCase() === "ruptura" ? 0 : 1;
+          const rB = String(b.status_reposicao || "").trim().toLowerCase() === "ruptura" ? 0 : 1;
+          if (rA !== rB) return rA - rB;
+          return String(a.nome || "").localeCompare(String(b.nome || ""));
+        });
+        setItens(lista);
       })
       .catch((err) => {
         if (ativo) setErro(err?.message || "Erro ao carregar necessidade de reposição.");
@@ -77,7 +85,8 @@ export function ReposicaoTab({ refreshKey = 0, onMoverProduto }) {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {itens.map((item) => {
-                const isRuptura = item.status_reposicao === "ruptura";
+                const isRuptura = String(item.status_reposicao || "").trim().toLowerCase() === "ruptura";
+                const prodCompleto = (produtos || []).find((p) => String(p.id) === String(item.produto_id));
                 return (
                   <tr key={item.produto_id} className="hover:bg-slate-50 transition-colors">
                     <td className="p-4 font-medium text-slate-800">{item.nome}</td>
@@ -110,16 +119,18 @@ export function ReposicaoTab({ refreshKey = 0, onMoverProduto }) {
                         <button
                           type="button"
                           onClick={() =>
-                            onMoverProduto({
-                              id: item.produto_id,
-                              nome: item.nome,
-                              categoria: item.categoria,
-                              unidade_medida: item.unidade_medida,
-                              quantidade_atual: Number(item.quantidade_atual ?? 0),
-                              estoque_minimo: Number(item.estoque_minimo ?? 0),
-                              custo_medio: Number(item.custo_medio ?? 0),
-                              ativo: true,
-                            })
+                            onMoverProduto(
+                              prodCompleto || {
+                                id: item.produto_id,
+                                nome: item.nome,
+                                categoria: item.categoria,
+                                unidade_medida: item.unidade_medida,
+                                quantidade_atual: Number(item.quantidade_atual ?? 0),
+                                estoque_minimo: Number(item.estoque_minimo ?? 0),
+                                custo_medio: Number(item.custo_medio ?? 0),
+                                ativo: true,
+                              }
+                            )
                           }
                           className="px-3 py-1.5 rounded-lg bg-[#1B9C85] hover:bg-[#157a68] text-white text-xs font-semibold transition-colors"
                         >

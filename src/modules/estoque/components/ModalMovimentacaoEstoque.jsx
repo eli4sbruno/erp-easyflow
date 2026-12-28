@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
 
@@ -14,6 +14,10 @@ export default function ModalMovimentacaoEstoque({
   const [custoUnitario, setCustoUnitario] = useState("");
   const [observacao, setObservacao] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const idempotencyKeyRef = useRef("");
+
+  const gerarNovaChave = (prodId) =>
+    `mov_manual:${prodId || "item"}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`;
 
   useEffect(() => {
     if (isOpen) {
@@ -22,12 +26,14 @@ export default function ModalMovimentacaoEstoque({
       setCustoUnitario("");
       setObservacao("");
       setIsSubmitting(false);
+      idempotencyKeyRef.current = gerarNovaChave(produto?.id);
     }
-  }, [isOpen]);
+  }, [isOpen, produto?.id]);
 
   if (!produto) return null;
 
   const saldoAtual = Number(produto.quantidade_atual ?? produto.saldoTotal ?? 0);
+  const custoMedioAtual = Number(produto.custo_medio ?? 0);
   const isEntrada = tipo === "entrada";
 
   const mapearOrigemTipo = () => {
@@ -37,11 +43,20 @@ export default function ModalMovimentacaoEstoque({
   };
 
   const handleSalvar = async () => {
+    if (isSubmitting) return;
     const qtdNum = parseFloat(quantidade);
 
     if (!quantidade || Number.isNaN(qtdNum) || qtdNum <= 0) {
       alert("Informe uma quantidade válida maior que zero.");
       return;
+    }
+
+    if (isEntrada && custoUnitario !== "") {
+      const custoCheck = parseFloat(custoUnitario);
+      if (Number.isNaN(custoCheck) || custoCheck < 0) {
+        alert("Informe um custo unitário válido (maior ou igual a zero).");
+        return;
+      }
     }
 
     if (!isEntrada && !produto.permitir_saldo_negativo && saldoAtual - qtdNum < 0) {
@@ -53,9 +68,9 @@ export default function ModalMovimentacaoEstoque({
 
     try {
       const delta = isEntrada ? Math.abs(qtdNum) : -Math.abs(qtdNum);
-      const idempotencyKey = `mov_manual:${produto.id}:${Date.now()}:${Math.random()
-        .toString(36)
-        .slice(2, 8)}`;
+      if (!idempotencyKeyRef.current) {
+        idempotencyKeyRef.current = gerarNovaChave(produto.id);
+      }
 
       const { error: ledgerError } = await supabase.rpc(
         "registrar_evento_estoque",
@@ -65,22 +80,31 @@ export default function ModalMovimentacaoEstoque({
           p_origem_tipo: mapearOrigemTipo(),
           p_origem_id: null,
           p_deposito_id: depositoId || produto.deposito_id || null,
-          p_idempotency_key: idempotencyKey,
+          p_idempotency_key: idempotencyKeyRef.current,
           p_observacao: observacao?.trim() || null,
         }
       );
 
-      if (ledgerError) {
+      if (ledgerError && !String(ledgerError.message || "").toLowerCase().includes("duplicate")) {
         throw new Error(ledgerError.message);
       }
 
-      // Atualiza custo médio caso seja entrada com custo informado
+      // Calcula Custo Médio Ponderado na entrada quando o custo unitário é informado
       if (isEntrada && custoUnitario !== "") {
         const custoNum = parseFloat(custoUnitario);
         if (!Number.isNaN(custoNum) && custoNum >= 0) {
+          const saldoBase = Math.max(0, saldoAtual);
+          const novoTotalQtd = saldoBase + qtdNum;
+          const novoCustoMedio =
+            novoTotalQtd > 0
+              ? Number(
+                  (((saldoBase * Math.max(0, custoMedioAtual)) + (qtdNum * custoNum)) / novoTotalQtd).toFixed(4)
+                )
+              : custoNum;
+
           const { error: custoError } = await supabase
             .from("produtos")
-            .update({ custo_medio: custoNum })
+            .update({ custo_medio: novoCustoMedio })
             .eq("id", produto.id);
 
           if (custoError) {
@@ -89,6 +113,7 @@ export default function ModalMovimentacaoEstoque({
         }
       }
 
+      idempotencyKeyRef.current = "";
       if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
@@ -109,8 +134,9 @@ export default function ModalMovimentacaoEstoque({
           </div>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 font-bold text-xl"
+            className="text-slate-400 hover:text-slate-600 font-bold text-xl disabled:opacity-40"
           >
             &times;
           </button>
@@ -122,7 +148,10 @@ export default function ModalMovimentacaoEstoque({
               <label className="block text-sm font-medium text-slate-700 mb-1">Tipo</label>
               <select
                 value={tipo}
-                onChange={(e) => setTipo(e.target.value)}
+                onChange={(e) => {
+                  setTipo(e.target.value);
+                  idempotencyKeyRef.current = gerarNovaChave(produto.id);
+                }}
                 className={`w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none font-semibold ${
                   isEntrada
                     ? "text-emerald-600 focus:border-emerald-500"
@@ -141,9 +170,13 @@ export default function ModalMovimentacaoEstoque({
               </label>
               <input
                 type="number"
+                min="0"
                 step="0.001"
                 value={quantidade}
-                onChange={(e) => setQuantidade(e.target.value)}
+                onChange={(e) => {
+                  setQuantidade(e.target.value);
+                  idempotencyKeyRef.current = gerarNovaChave(produto.id);
+                }}
                 placeholder="0"
                 className="w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:border-[#0F4C81] font-bold"
               />
@@ -157,6 +190,7 @@ export default function ModalMovimentacaoEstoque({
               </label>
               <input
                 type="number"
+                min="0"
                 step="0.0001"
                 value={custoUnitario}
                 onChange={(e) => setCustoUnitario(e.target.value)}

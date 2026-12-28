@@ -1,6 +1,18 @@
-"use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
+
+const formatarDataLocalISO = (data) => {
+  const ano = data.getFullYear();
+  const mes = String(data.getMonth() + 1).padStart(2, '0');
+  const dia = String(data.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+};
+
+const normalizarDataISO = (raw) => {
+  if (!raw) return '';
+  const str = String(raw).trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(str) ? str : '';
+};
 
 // --- Ícones ---
 const ChevronLeft = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7"></path></svg>;
@@ -15,7 +27,10 @@ export default function Agenda() {
   const [currentYear, setCurrentYear] = useState(dataAtual.getFullYear());
   
   const [eventos, setEventos] = useState([]);
+  const [eventosProximos, setEventosProximos] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const reqIdRef = useRef(0);
 
   // Estados do Modal de Novo Evento
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -28,62 +43,117 @@ export default function Agenda() {
   const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
   const diasSemana = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-  useEffect(() => {
-    fetchDadosAgenda();
-  }, [currentMonth, currentYear]);
-
-  const fetchDadosAgenda = async () => {
-    setIsLoading(true);
-    
-    // Calcula o primeiro e último dia do mês atual para otimizar a busca
-    const primeiroDia = new Date(currentYear, currentMonth, 1).toISOString().split('T')[0];
-    const ultimoDia = new Date(currentYear, currentMonth + 1, 0).toISOString().split('T')[0];
-
-    // 1. Busca Ordens de Serviço (O.S) que têm prazo de entrega
-    const { data: ordensData } = await supabase
-      .from('producao')
-      .select('id, solicitante_nome, data_conclusao, status')
-      .gte('data_conclusao', primeiroDia)
-      .lte('data_conclusao', ultimoDia);
-
-    // 2. Busca Eventos Manuais da Agenda
-    const { data: eventosData } = await supabase
-      .from('agenda_eventos')
-      .select('*')
-      .gte('data_evento', primeiroDia)
-      .lte('data_evento', ultimoDia);
-
-    // 3. Formata e junta tudo em uma lista só
-    let listaUnificada = [];
+  const mapearEventos = (ordensData, eventosData) => {
+    const listaUnificada = [];
 
     if (ordensData) {
-      const osFormatadas = ordensData.map(os => ({
-        id: `os-${os.id}`,
-        origem: 'OS',
-        titulo: `Entrega: ${os.solicitante_nome || 'O.S'}`,
-        data: os.data_conclusao,
-        status: os.status,
-        cor: os.status === 'Concluída' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-orange-100 text-orange-700 border-orange-200'
-      }));
-      listaUnificada = [...listaUnificada, ...osFormatadas];
+      for (const os of ordensData) {
+        const st = String(os.status || '').trim().toLowerCase();
+        if (st === 'cancelada') continue;
+        const dataIso = normalizarDataISO(os.data_conclusao);
+        if (!dataIso) continue;
+        const finalizada = st === 'concluída' || st === 'concluida' || st === 'entregue';
+        listaUnificada.push({
+          id: `os-${os.id}`,
+          origem: 'OS',
+          titulo: `Entrega: ${os.solicitante_nome || 'O.S'}`,
+          data: dataIso,
+          status: os.status,
+          cor: finalizada
+            ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+            : 'bg-orange-100 text-orange-700 border-orange-200',
+        });
+      }
     }
 
     if (eventosData) {
-      const eventosFormatados = eventosData.map(ev => ({
-        id: `ev-${ev.id}`,
-        origem: 'Evento',
-        titulo: ev.titulo,
-        data: ev.data_evento,
-        hora: ev.hora_evento,
-        tipo: ev.tipo,
-        cor: ev.tipo === 'Reunião' ? 'bg-purple-100 text-purple-700 border-purple-200' : 'bg-slate-100 text-slate-700 border-slate-200'
-      }));
-      listaUnificada = [...listaUnificada, ...eventosFormatados];
+      for (const ev of eventosData) {
+        const dataIso = normalizarDataISO(ev.data_evento);
+        if (!dataIso) continue;
+        listaUnificada.push({
+          id: `ev-${ev.id}`,
+          origem: 'Evento',
+          titulo: ev.titulo,
+          data: dataIso,
+          hora: ev.hora_evento,
+          tipo: ev.tipo,
+          descricao: ev.descricao,
+          cor: ev.tipo === 'Reunião'
+            ? 'bg-purple-100 text-purple-700 border-purple-200'
+            : 'bg-slate-100 text-slate-700 border-slate-200',
+        });
+      }
     }
 
-    setEventos(listaUnificada);
-    setIsLoading(false);
+    return listaUnificada;
   };
+
+  const fetchDadosAgenda = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
+    setIsLoading(true);
+    try {
+      const primeiroDia = formatarDataLocalISO(new Date(currentYear, currentMonth, 1));
+      const ultimoDia = formatarDataLocalISO(new Date(currentYear, currentMonth + 1, 0));
+
+      const hoje = new Date();
+      hoje.setHours(0, 0, 0, 0);
+      const limite7Dias = new Date(hoje);
+      limite7Dias.setDate(hoje.getDate() + 7);
+      const hojeIso = formatarDataLocalISO(hoje);
+      const limite7Iso = formatarDataLocalISO(limite7Dias);
+
+      const [
+        { data: ordensData, error: erroOrdens },
+        { data: eventosData, error: erroEventos },
+        { data: ordensProx, error: erroOrdensProx },
+        { data: eventosProx, error: erroEventosProx },
+      ] = await Promise.all([
+        supabase
+          .from('producao')
+          .select('id, solicitante_nome, data_conclusao, status')
+          .gte('data_conclusao', primeiroDia)
+          .lte('data_conclusao', ultimoDia),
+        supabase
+          .from('agenda_eventos')
+          .select('*')
+          .gte('data_evento', primeiroDia)
+          .lte('data_evento', ultimoDia),
+        supabase
+          .from('producao')
+          .select('id, solicitante_nome, data_conclusao, status')
+          .gte('data_conclusao', hojeIso)
+          .lte('data_conclusao', limite7Iso),
+        supabase
+          .from('agenda_eventos')
+          .select('*')
+          .gte('data_evento', hojeIso)
+          .lte('data_evento', limite7Iso),
+      ]);
+
+      if (reqId !== reqIdRef.current) return;
+
+      if (erroOrdens) console.error('Erro ao buscar O.S da agenda:', erroOrdens);
+      if (erroEventos) console.error('Erro ao buscar eventos da agenda:', erroEventos);
+      if (erroOrdensProx) console.error('Erro ao buscar O.S próximas:', erroOrdensProx);
+      if (erroEventosProx) console.error('Erro ao buscar eventos próximos:', erroEventosProx);
+
+      setEventos(mapearEventos(ordensData, eventosData));
+      setEventosProximos(
+        mapearEventos(ordensProx, eventosProx)
+          .sort((a, b) => a.data.localeCompare(b.data))
+          .slice(0, 5)
+      );
+    } catch (err) {
+      if (reqId !== reqIdRef.current) return;
+      console.error('Erro ao carregar agenda:', err);
+    } finally {
+      if (reqId === reqIdRef.current) setIsLoading(false);
+    }
+  }, [currentMonth, currentYear]);
+
+  useEffect(() => {
+    fetchDadosAgenda();
+  }, [fetchDadosAgenda]);
 
   // --- NAVEGAÇÃO DO CALENDÁRIO ---
   const nextMonth = () => {
@@ -113,32 +183,43 @@ export default function Agenda() {
 
   // --- NOVO EVENTO MANUAL ---
   const salvarEvento = async () => {
-    if (!novoTitulo || !novaData) return alert("Título e data são obrigatórios.");
+    if (isSaving) return;
+    if (!novoTitulo.trim() || !novaData) return alert("Título e data são obrigatórios.");
 
-    const { data: { user } } = await supabase.auth.getUser();
-    
-    const novo = {
-      user_id: user.id,
-      titulo: novoTitulo,
-      data_evento: novaData,
-      hora_evento: novaHora || null,
-      tipo: novoTipo,
-      descricao: novaDescricao
-    };
+    setIsSaving(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        alert("Sessão expirada. Faça login novamente.");
+        return;
+      }
 
-    const { error } = await supabase.from('agenda_eventos').insert([novo]);
-    
-    if (error) {
-      alert("Erro ao salvar o evento.");
-    } else {
-      setIsModalOpen(false);
-      setNovoTitulo(''); setNovaData(''); setNovaHora(''); setNovaDescricao('');
-      
-      // Se o evento foi no mês que estamos olhando, recarrega a tela
-      const dataEventoDate = new Date(novaData);
-      if (dataEventoDate.getMonth() === currentMonth && dataEventoDate.getFullYear() === currentYear) {
+      const novo = {
+        user_id: user.id,
+        titulo: novoTitulo.trim(),
+        data_evento: novaData,
+        hora_evento: novaHora || null,
+        tipo: novoTipo,
+        descricao: novaDescricao.trim()
+      };
+
+      const { error } = await supabase.from('agenda_eventos').insert([novo]);
+
+      if (error) {
+        alert(`Erro ao salvar o evento: ${error.message}`);
+      } else {
+        setIsModalOpen(false);
+        setNovoTitulo('');
+        setNovaData('');
+        setNovaHora('');
+        setNovoTipo('Reunião');
+        setNovaDescricao('');
         fetchDadosAgenda();
       }
+    } catch (err) {
+      alert(`Erro inesperado ao salvar evento: ${err.message}`);
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -203,8 +284,8 @@ export default function Agenda() {
               // Formata a data atual do loop para "YYYY-MM-DD"
               const dataString = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(dia).padStart(2, '0')}`;
               
-              // Verifica se é "Hoje"
-              const hojeFormatado = dataAtual.toISOString().split('T')[0];
+              // Verifica se é "Hoje" no fuso local
+              const hojeFormatado = formatarDataLocalISO(dataAtual);
               const isHoje = dataString === hojeFormatado;
 
               // Puxa os eventos que caem nesse dia específico
@@ -243,41 +324,29 @@ export default function Agenda() {
             <div className="space-y-4">
               {isLoading ? (
                 <p className="text-sm text-slate-500">Carregando...</p>
-              ) : (
-                eventos
-                  .filter(ev => {
-                    const dataEv = new Date(ev.data + 'T00:00:00'); // Evita bug de fuso horário
-                    const hoje = new Date();
-                    hoje.setHours(0,0,0,0);
-                    const limite = new Date();
-                    limite.setDate(hoje.getDate() + 7);
-                    return dataEv >= hoje && dataEv <= limite;
-                  })
-                  .sort((a, b) => new Date(a.data) - new Date(b.data))
-                  .slice(0, 5)
-                  .map(ev => {
-                    const [ano, mes, dia] = ev.data.split('-');
-                    return (
-                      <div key={`sidebar-${ev.id}`} className="bg-slate-700/50 border border-slate-600 p-3 rounded-lg flex gap-3 items-center">
-                        <div className="bg-slate-900 rounded-lg p-2 text-center min-w-[50px] border border-slate-700">
-                          <div className="text-xs text-slate-400 uppercase font-bold">{meses[Number(mes)-1].substring(0,3)}</div>
-                          <div className="text-xl font-black text-white">{dia}</div>
-                        </div>
-                        <div className="flex-1 overflow-hidden">
-                          <div className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${ev.origem === 'OS' ? 'text-orange-400' : 'text-purple-400'}`}>
-                            {ev.tipo || 'Produção'}
-                          </div>
-                          <div className="text-sm font-semibold truncate" title={ev.titulo}>{ev.titulo}</div>
-                        </div>
-                      </div>
-                    );
-                  })
-              )}
-              
-              {!isLoading && eventos.filter(ev => new Date(ev.data + 'T00:00:00') >= new Date(new Date().setHours(0,0,0,0))).length === 0 && (
+              ) : eventosProximos.length === 0 ? (
                 <div className="text-sm text-slate-400 border border-dashed border-slate-600 p-4 rounded-lg text-center">
                   Sua agenda está livre nesta semana!
                 </div>
+              ) : (
+                eventosProximos.map(ev => {
+                  const [, mes, dia] = ev.data.split('-');
+                  const nomeMes = meses[Number(mes) - 1] || '';
+                  return (
+                    <div key={`sidebar-${ev.id}`} className="bg-slate-700/50 border border-slate-600 p-3 rounded-lg flex gap-3 items-center">
+                      <div className="bg-slate-900 rounded-lg p-2 text-center min-w-[50px] border border-slate-700">
+                        <div className="text-xs text-slate-400 uppercase font-bold">{nomeMes.substring(0, 3)}</div>
+                        <div className="text-xl font-black text-white">{dia}</div>
+                      </div>
+                      <div className="flex-1 overflow-hidden">
+                        <div className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${ev.origem === 'OS' ? 'text-orange-400' : 'text-purple-400'}`}>
+                          {ev.tipo || 'Produção'}
+                        </div>
+                        <div className="text-sm font-semibold truncate" title={ev.titulo}>{ev.titulo}</div>
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
@@ -328,8 +397,8 @@ export default function Agenda() {
             </div>
 
             <div className="px-6 py-4 bg-slate-50 border-t border-slate-100 flex gap-3">
-              <button onClick={() => setIsModalOpen(false)} className="flex-1 px-4 py-2.5 text-slate-600 font-bold hover:bg-slate-200 rounded-lg transition-colors">Cancelar</button>
-              <button onClick={salvarEvento} className="flex-1 px-4 py-2.5 bg-[#1B9C85] text-white font-bold hover:bg-[#15806c] rounded-lg transition-colors shadow-md active:scale-95">Salvar na Agenda</button>
+              <button type="button" onClick={() => setIsModalOpen(false)} disabled={isSaving} className="flex-1 px-4 py-2.5 text-slate-600 font-bold hover:bg-slate-200 rounded-lg transition-colors disabled:opacity-50">Cancelar</button>
+              <button type="button" onClick={salvarEvento} disabled={isSaving} className="flex-1 px-4 py-2.5 bg-[#1B9C85] text-white font-bold hover:bg-[#15806c] rounded-lg transition-colors shadow-md active:scale-95 disabled:opacity-60">{isSaving ? 'Salvando...' : 'Salvar na Agenda'}</button>
             </div>
           </div>
         </div>

@@ -1,7 +1,8 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from "@/supabaseClient";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
+
+const dataLocalISO = () => new Date().toLocaleDateString('en-CA');
 
 // --- Ícones ---
 const PlusIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path></svg>;
@@ -65,7 +66,7 @@ export default function Financeiro() {
   }, [agendarSincronizacao]);
 
   const marcarComoPago = async (transacao) => {
-    const hoje = new Date().toISOString().split('T')[0];
+    const hoje = dataLocalISO();
     setTransacoes((prev) =>
       prev.map((t) => (t.id === transacao.id ? { ...t, status: 'Pago', data_pagamento: hoje } : t))
     );
@@ -81,11 +82,32 @@ export default function Financeiro() {
     }
   };
 
-  const apagarTransacao = async (id) => {
+  const cancelarOuApagarTransacao = async (transacao) => {
+    const temVenda = !!transacao.venda_id;
+    const jaCancelado = isCancelado(transacao.status);
+
+    if (temVenda && !jaCancelado) {
+      if (!window.confirm("Este lançamento está vinculado a uma venda. Deseja marcá-lo como 'Cancelado' preservando o histórico de auditoria?")) return;
+
+      setTransacoes((prev) =>
+        prev.map((t) => (t.id === transacao.id ? { ...t, status: 'Cancelado' } : t))
+      );
+      const { error } = await supabase
+        .from('transacoes')
+        .update({ status: 'Cancelado' })
+        .eq('id', transacao.id);
+
+      if (error) {
+        alert(`Erro ao cancelar lançamento: ${error.message}`);
+        fetchTransacoes({ silencioso: true });
+      }
+      return;
+    }
+
     if (!window.confirm("Deseja realmente excluir este lançamento financeiro?")) return;
 
-    setTransacoes((prev) => prev.filter((t) => t.id !== id));
-    const { error } = await supabase.from('transacoes').delete().eq('id', id);
+    setTransacoes((prev) => prev.filter((t) => t.id !== transacao.id));
+    const { error } = await supabase.from('transacoes').delete().eq('id', transacao.id);
     if (error) {
       alert(`Erro ao excluir: ${error.message}`);
       fetchTransacoes({ silencioso: true });
@@ -102,7 +124,7 @@ export default function Financeiro() {
       if (isCancelado(t.status)) continue;
 
       const valor = Number(t.valor || 0);
-      const isPago = t.status === 'Pago';
+      const isPago = String(t.status || '').trim().toLowerCase() === 'pago';
       if (t.tipo === 'receita') {
         if (isPago) receitasPagas += valor;
         else receitasPendentes += valor;
@@ -126,7 +148,16 @@ export default function Financeiro() {
 
     return transacoes.filter((t) => {
       if (filtroTipo !== 'todos' && t.tipo !== filtroTipo) return false;
-      if (filtroStatus !== 'todos' && (t.status || 'Pendente') !== filtroStatus) return false;
+      if (filtroStatus !== 'todos') {
+        const stNorm = String(t.status || 'Pendente').trim().toLowerCase();
+        if (filtroStatus === 'Cancelado') {
+          if (!isCancelado(t.status)) return false;
+        } else if (filtroStatus === 'Pago') {
+          if (stNorm !== 'pago') return false;
+        } else if (filtroStatus === 'Pendente') {
+          if (stNorm === 'pago' || isCancelado(t.status)) return false;
+        }
+      }
 
       if (!termo) return true;
       const cliente = (t.cliente || '').toLowerCase();
@@ -282,7 +313,7 @@ export default function Financeiro() {
               ) : (
                 transacoesFiltradas.map((t) => {
                   const statusAtual = t.status || 'Pendente';
-                  const isPago = statusAtual === 'Pago';
+                  const isPago = String(statusAtual).trim().toLowerCase() === 'pago';
                   const cancelado = isCancelado(statusAtual);
 
                   const badgeStatus = cancelado
@@ -294,7 +325,7 @@ export default function Financeiro() {
                   return (
                     <tr key={t.id} className={`hover:bg-slate-50 transition-colors ${cancelado ? 'opacity-60' : ''}`}>
                       <td className="px-6 py-4 text-xs">
-                        {t.data_vencimento ? new Date(`${t.data_vencimento}T00:00:00`).toLocaleDateString('pt-BR') : '---'}
+                        {t.data_vencimento ? new Date(`${String(t.data_vencimento).slice(0, 10)}T00:00:00`).toLocaleDateString('pt-BR') : '---'}
                       </td>
                       <td className="px-6 py-4">
                         <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${t.tipo === 'receita' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
@@ -336,9 +367,9 @@ export default function Financeiro() {
                           )}
                           <button
                             type="button"
-                            onClick={() => apagarTransacao(t.id)}
+                            onClick={() => cancelarOuApagarTransacao(t)}
                             className="text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors p-1 rounded"
-                            title="Excluir"
+                            title={t.venda_id && !cancelado ? "Cancelar lançamento" : "Excluir"}
                           >
                             <TrashIcon />
                           </button>

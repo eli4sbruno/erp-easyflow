@@ -36,18 +36,27 @@ export default function ImprimirOS({ os, onClose }) {
     setProntoParaImprimir(false);
 
     const carregarEmpresa = async () => {
-      const { data, error } = await supabase
-        .from('configuracoes_empresa')
-        .select('*')
-        .limit(1)
-        .maybeSingle();
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        let query = supabase
+          .from('configuracoes_empresa')
+          .select('nome_empresa, documento, telefone, email_contato, logo_url')
+          .limit(1);
+        if (user?.id) query = query.eq('user_id', user.id);
 
-      if (!ativo) return;
-      if (error) {
-        console.warn('Aviso ao carregar configuracoes_empresa:', error.message);
+        const { data, error } = await query.maybeSingle();
+
+        if (!ativo) return;
+        if (error) {
+          console.warn('Aviso ao carregar configuracoes_empresa:', error.message);
+        }
+        setEmpresa(data || {});
+      } catch (err) {
+        console.warn('Erro de conexão ao carregar configuracoes_empresa:', err);
+        if (ativo) setEmpresa({});
+      } finally {
+        if (ativo) setProntoParaImprimir(true);
       }
-      setEmpresa(data || {});
-      setProntoParaImprimir(true);
     };
 
     carregarEmpresa();

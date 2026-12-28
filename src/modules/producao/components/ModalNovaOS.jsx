@@ -8,6 +8,13 @@ const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColo
 const PlusIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
 
+const dataLocalISO = () => new Date().toLocaleDateString('en-CA');
+
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || '').trim().toLowerCase();
+  return norm === 'serviço' || norm === 'servico';
+};
+
 const parseMateriais = (raw) => {
   if (Array.isArray(raw)) return raw;
   if (typeof raw === 'string' && raw.trim()) {
@@ -49,12 +56,42 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
   const salvandoRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
 
+  const resetForm = () => {
+    setTipoOP('Cliente');
+    setSolicitanteNome('');
+    setClienteSelecionadoObj(null);
+    setClientesSugeridos([]);
+    setShowSugestoesCliente(false);
+    setDescricaoSolicitacao('');
+    setDataConclusao('');
+    setResponsavel('Elias Bruno');
+    setItensCusto([]);
+    setProdutoBusca('');
+    setProdutosSugeridos([]);
+    setShowSugestoesProduto(false);
+    setNovoItemDesc('');
+    setNovoItemQtd(1);
+    setNovoItemProdutoId(null);
+    setStatus('Pendente');
+    setObservacoes('');
+    setTipoAssinatura('manual');
+  };
+
   useEffect(() => {
     if (!isOpen) return;
 
     if (dadosIniciais) {
       setTipoOP(dadosIniciais.tipo_op || 'Cliente');
       setSolicitanteNome(dadosIniciais.solicitante_nome || '');
+      setClienteSelecionadoObj(null);
+      setClientesSugeridos([]);
+      setShowSugestoesCliente(false);
+      setProdutoBusca('');
+      setProdutosSugeridos([]);
+      setShowSugestoesProduto(false);
+      setNovoItemDesc('');
+      setNovoItemQtd(1);
+      setNovoItemProdutoId(null);
       setDescricaoSolicitacao(
         dadosIniciais.descricao_solicitacao || dadosIniciais.descricao || ''
       );
@@ -77,23 +114,6 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
     setIsSaving(false);
   }, [isOpen, dadosIniciais]);
 
-  const resetForm = () => {
-    setTipoOP('Cliente');
-    setSolicitanteNome('');
-    setClienteSelecionadoObj(null);
-    setDescricaoSolicitacao('');
-    setDataConclusao('');
-    setResponsavel('Elias Bruno');
-    setItensCusto([]);
-    setProdutoBusca('');
-    setNovoItemDesc('');
-    setNovoItemQtd(1);
-    setNovoItemProdutoId(null);
-    setStatus('Pendente');
-    setObservacoes('');
-    setTipoAssinatura('manual');
-  };
-
   const fecharTodasSugestoes = () => {
     setShowSugestoesProduto(false);
     setShowSugestoesCliente(false);
@@ -113,6 +133,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
     const { data } = await supabase
       .from('clientes')
       .select('id, nome_razao, telefone')
+      .eq('ativo', true)
       .ilike('nome_razao', `%${termo}%`)
       .limit(5);
     if (data) {
@@ -183,30 +204,75 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
   const removerItemCusto = (id) =>
     setItensCusto((prev) => prev.filter((item) => item.id !== id));
 
-  const registrarConsumoLedger = async (itens, osId, estorno = false) => {
+  const registrarConsumoLedger = async (itens, osId, estorno = false, sufixoKey = '') => {
     const itensDeEstoque = (itens || []).filter(
       (i) => i.produto_id && Number(i.qtd) > 0
     );
     if (itensDeEstoque.length === 0) return;
 
-    for (const item of itensDeEstoque) {
+    for (let idx = 0; idx < itensDeEstoque.length; idx += 1) {
+      const item = itensDeEstoque[idx];
+      const itemKey = item.id ?? `${item.produto_id}_${idx}`;
       const qtdAbs = Math.abs(Number(item.qtd));
+      const baseKey = estorno
+        ? `os:${osId}:item:${itemKey}:estorno`
+        : `os:${osId}:item:${itemKey}:consumo`;
       const { error } = await supabase.rpc('registrar_evento_estoque', {
         p_produto_id: item.produto_id,
         p_delta: estorno ? qtdAbs : -qtdAbs,
         p_origem_tipo: estorno ? 'ESTORNO_PRODUCAO' : 'PRODUCAO',
         p_origem_id: String(osId),
         p_deposito_id: null,
-        p_idempotency_key: estorno
-          ? `os:${osId}:item:${item.id}:estorno`
-          : `os:${osId}:item:${item.id}:consumo`,
+        p_idempotency_key: sufixoKey ? `${baseKey}:${sufixoKey}` : baseKey,
         p_observacao: estorno
           ? `Estorno de material da O.S #${osId}`
           : `Consumo O.S #${osId}`,
       });
 
-      if (error) {
+      if (error && !String(error.message || '').toLowerCase().includes('duplicate')) {
         throw new Error(error.message);
+      }
+    }
+  };
+
+  const sincronizarVendaEntregue = async (vendaId) => {
+    if (!vendaId) return;
+
+    const { error: erroVenda } = await supabase
+      .from('vendas')
+      .update({ status: 'Entregue' })
+      .eq('id', vendaId);
+
+    if (erroVenda) {
+      throw new Error(`Falha ao sincronizar status da venda vinculada: ${erroVenda.message}`);
+    }
+
+    const { data: itensVenda, error: erroItens } = await supabase
+      .from('itens_venda')
+      .select('id, produto_id, quantidade, produtos(categoria)')
+      .eq('venda_id', vendaId);
+
+    if (erroItens) {
+      throw new Error(`Falha ao consultar itens da venda vinculada: ${erroItens.message}`);
+    }
+
+    if (itensVenda?.length > 0) {
+      for (const item of itensVenda) {
+        if (!item.produto_id || Number(item.quantidade || 0) <= 0) continue;
+        if (isCategoriaServico(item.produtos?.categoria)) continue;
+        const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+          p_produto_id: item.produto_id,
+          p_delta: -Math.abs(Number(item.quantidade)),
+          p_origem_tipo: 'VENDA',
+          p_origem_id: String(vendaId),
+          p_deposito_id: null,
+          p_idempotency_key: `venda:${vendaId}:item:${item.id}:baixa`,
+          p_observacao: `Saída referente à entrega do pedido vinculada à O.S`,
+        });
+
+        if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
+          throw new Error(erroLedger.message);
+        }
       }
     }
   };
@@ -231,12 +297,13 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
         return;
       }
 
+      const isEdicao = Boolean(dadosIniciais?.id);
       const payloadOS = {
-        user_id: user.id,
+        ...(isEdicao ? {} : { user_id: user.id }),
         venda_id: dadosIniciais?.venda_id || null,
         tipo_op: tipoOP,
         data_abertura:
-          dadosIniciais?.data_abertura || new Date().toISOString().split('T')[0],
+          dadosIniciais?.data_abertura || dataLocalISO(),
         data_conclusao: dataConclusao || null,
         solicitante_nome: solicitanteNome.trim(),
         descricao_solicitacao: descricaoSolicitacao.trim(),
@@ -248,17 +315,12 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
         materiais_utilizados: JSON.stringify(itensCusto),
       };
 
-      const isEdicao = Boolean(dadosIniciais?.id);
       let osSalva;
 
       if (isEdicao) {
         const materiaisAnteriores = parseMateriais(
           dadosIniciais.itensCusto || dadosIniciais.materiais_utilizados
         );
-
-        if (dadosIniciais.status !== 'Cancelada' && status === 'Cancelada') {
-          await registrarConsumoLedger(materiaisAnteriores, dadosIniciais.id, true);
-        }
 
         const { data, error } = await supabase
           .from('producao')
@@ -272,6 +334,21 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
           return;
         }
         osSalva = data;
+
+        if (dadosIniciais.status !== 'Cancelada' && status === 'Cancelada') {
+          await registrarConsumoLedger(materiaisAnteriores, dadosIniciais.id, true);
+        } else if (dadosIniciais.status === 'Cancelada' && status !== 'Cancelada') {
+          await registrarConsumoLedger(itensCusto, dadosIniciais.id, false, `reopen:${Date.now()}`);
+        } else if (status !== 'Cancelada' && dadosIniciais.status !== 'Cancelada') {
+          const antesIds = new Set(materiaisAnteriores.map((i) => i.id));
+          const depoisIds = new Set(itensCusto.map((i) => i.id));
+          const removidos = materiaisAnteriores.filter((i) => !depoisIds.has(i.id));
+          const adicionados = itensCusto.filter((i) => !antesIds.has(i.id));
+
+          const stamp = Date.now();
+          await registrarConsumoLedger(removidos, dadosIniciais.id, true, `edit:${stamp}`);
+          await registrarConsumoLedger(adicionados, dadosIniciais.id, false, `edit:${stamp}`);
+        }
       } else {
         const { data, error } = await supabase
           .from('producao')
@@ -288,6 +365,10 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
         if (osSalva && status !== 'Cancelada') {
           await registrarConsumoLedger(itensCusto, osSalva.id, false);
         }
+      }
+
+      if (osSalva?.venda_id && status === 'Entregue') {
+        await sincronizarVendaEntregue(osSalva.venda_id);
       }
 
       onClose();
@@ -562,6 +643,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
                     <option value="Pendente">Pendente (Fila)</option>
                     <option value="Em Andamento">Em Andamento (Bancada)</option>
                     <option value="Concluída">Concluída (Pronto)</option>
+                    <option value="Entregue">Entregue</option>
                     {dadosIniciais?.id && <option value="Cancelada">Cancelada</option>}
                   </select>
                 </div>

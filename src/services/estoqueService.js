@@ -46,8 +46,16 @@ export async function registrarMovimentacao({
     throw new Error("Produto não informado para a movimentação.");
   }
 
+  if (!["ENTRADA", "SAIDA", "AJUSTE_SAIDA"].includes(tipoFinal)) {
+    throw new Error("Tipo de movimentação inválido.");
+  }
+
   if (!qtdNum || Number.isNaN(qtdNum) || qtdNum <= 0) {
     throw new Error("Informe uma quantidade válida maior que zero.");
+  }
+
+  if (custoNum !== null && custoNum < 0) {
+    throw new Error("Informe um custo unitário maior ou igual a zero.");
   }
 
   const payload = {

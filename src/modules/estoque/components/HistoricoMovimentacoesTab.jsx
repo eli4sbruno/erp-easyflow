@@ -13,6 +13,8 @@ const LABELS_ORIGEM = {
   VENDA: "Venda",
   ESTORNO_VENDA: "Estorno de venda",
   CONSUMO_PRODUCAO: "Consumo na produção",
+  PRODUCAO: "Consumo em O.S",
+  ESTORNO_PRODUCAO: "Estorno de O.S",
   PRODUCAO_CONSUMO: "Consumo em O.S",
   PRODUCAO_ESTORNO: "Estorno de O.S",
   PERDA_AVARIA: "Perda ou avaria",
@@ -57,28 +59,41 @@ export function HistoricoMovimentacoesTab({ produtos = [], refreshKey = 0 }) {
   const [filtroResponsavel, setFiltroResponsavel] = useState("");
   const [buscaDocumento, setBuscaDocumento] = useState("");
 
-  const carregarMovimentacoes = useCallback(async () => {
+  const carregarMovimentacoes = useCallback(async (ativoRef) => {
     setLoading(true);
     setErro("");
 
-    const { data, error } = await supabase
-      .from("estoque_ledger")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(1000);
+    try {
+      const { data, error } = await supabase
+        .from("estoque_ledger")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .limit(1000);
 
-    if (error) {
-      console.error("Erro ao carregar histórico de movimentações:", error);
-      setErro(error.message || "Erro ao carregar movimentações do ledger.");
-    } else {
-      setEventos(data || []);
+      if (!ativoRef.current) return;
+
+      if (error) {
+        console.error("Erro ao carregar histórico de movimentações:", error);
+        setErro(error.message || "Erro ao carregar movimentações do ledger.");
+      } else {
+        setEventos(data || []);
+      }
+    } catch (err) {
+      if (!ativoRef.current) return;
+      console.error("Erro inesperado ao carregar movimentações:", err);
+      setErro(err?.message || "Erro ao carregar movimentações do ledger.");
+    } finally {
+      if (ativoRef.current) setLoading(false);
     }
-
-    setLoading(false);
   }, []);
 
   useEffect(() => {
-    carregarMovimentacoes();
+    const ativoRef = { current: true };
+    carregarMovimentacoes(ativoRef);
+    return () => {
+      ativoRef.current = false;
+    };
   }, [carregarMovimentacoes, refreshKey]);
 
   const mapaProdutos = useMemo(() => {
@@ -158,12 +173,12 @@ export function HistoricoMovimentacoesTab({ produtos = [], refreshKey = 0 }) {
       if (filtroResponsavel && ev.responsavelTexto !== filtroResponsavel) return false;
 
       if (dataInicio) {
-        const dtEv = ev.created_at ? ev.created_at.slice(0, 10) : "";
+        const dtEv = ev.created_at ? new Date(ev.created_at).toLocaleDateString("en-CA") : "";
         if (dtEv < dataInicio) return false;
       }
 
       if (dataFim) {
-        const dtEv = ev.created_at ? ev.created_at.slice(0, 10) : "";
+        const dtEv = ev.created_at ? new Date(ev.created_at).toLocaleDateString("en-CA") : "";
         if (dtEv > dataFim) return false;
       }
 
@@ -217,15 +232,17 @@ export function HistoricoMovimentacoesTab({ produtos = [], refreshKey = 0 }) {
       "Observacao",
     ];
 
+    const fmtCsvNum = (n) => Number(n ?? 0).toString().replace(".", ",");
+
     const linhas = movimentacoesFiltradas.map((ev) => [
       formatDataHora(ev.created_at),
       ev.produtoCodigo,
       ev.produtoNome,
       ev.tipoLabel,
-      ev.deltaNum,
+      fmtCsvNum(ev.deltaNum),
       ev.unidade,
-      ev.saldoAnterior,
-      ev.saldoPosterior,
+      fmtCsvNum(ev.saldoAnterior),
+      fmtCsvNum(ev.saldoPosterior),
       ev.documentoTexto,
       ev.destino || ev.fornecedor || "",
       ev.responsavelTexto,
@@ -246,7 +263,7 @@ export function HistoricoMovimentacoesTab({ produtos = [], refreshKey = 0 }) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `movimentacoes-estoque-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `movimentacoes-estoque-${new Date().toLocaleDateString("en-CA")}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };

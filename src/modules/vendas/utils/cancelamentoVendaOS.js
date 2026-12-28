@@ -25,7 +25,9 @@ export async function cancelarOrdensVinculadasVenda(vendaId) {
     throw new Error(`Erro ao buscar O.S vinculadas: ${erroBusca.message}`);
   }
 
-  const ativas = (ordens || []).filter((os) => os.status !== 'Cancelada');
+  const ativas = (ordens || []).filter(
+    (os) => String(os.status || '').trim().toLowerCase() !== 'cancelada'
+  );
   if (ativas.length === 0) return { totalCanceladas: 0 };
 
   for (const os of ativas) {
@@ -33,18 +35,20 @@ export async function cancelarOrdensVinculadasVenda(vendaId) {
       (item) => item?.produto_id && Number(item?.qtd) > 0
     );
 
-    for (const item of materiais) {
+    for (let idx = 0; idx < materiais.length; idx += 1) {
+      const item = materiais[idx];
+      const itemKey = item.id ?? `${item.produto_id}_${idx}`;
       const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
         p_produto_id: item.produto_id,
         p_delta: Math.abs(Number(item.qtd)),
         p_origem_tipo: 'ESTORNO_PRODUCAO',
         p_origem_id: String(os.id),
         p_deposito_id: null,
-        p_idempotency_key: `os:${os.id}:item:${item.id}:estorno`,
+        p_idempotency_key: `os:${os.id}:item:${itemKey}:estorno`,
         p_observacao: `Estorno por cancelamento da venda #${vendaId} (O.S #${os.id})`,
       });
 
-      if (erroLedger) {
+      if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
         throw new Error(`Erro ao estornar material da O.S #${os.id}: ${erroLedger.message}`);
       }
     }

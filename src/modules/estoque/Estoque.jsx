@@ -1,4 +1,3 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovoItemEstoque from "./components/ModalNovoItemEstoque";
@@ -46,13 +45,16 @@ const formatMoeda = (v) =>
 const formatQtd = (v) =>
   Number(Number(v || 0).toFixed(3)).toLocaleString("pt-BR");
 
-const ORIGENS_PERDA_AJUSTE = new Set([
+const ORIGENS_PERDA_NEGATIVA = new Set([
   "PERDA_AVARIA",
   "AJUSTE_NEGATIVO",
-  "AJUSTE_SAIDA",
-  "AJUSTE_POSITIVO",
   "INVENTARIO",
 ]);
+
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || "").trim().toLowerCase();
+  return norm === "serviço" || norm === "servico";
+};
 
 export default function Estoque() {
   const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "movimentacoes" | "graficos"
@@ -66,6 +68,7 @@ export default function Estoque() {
   const [produtoSelecionado, setProdutoSelecionado] = useState(null);
 
   const [menuAbertoId, setMenuAbertoId] = useState(null);
+  const [inativandoId, setInativandoId] = useState(null);
 
   const [itens, setItens] = useState([]);
   const [resumoMes, setResumoMes] = useState({
@@ -74,6 +77,7 @@ export default function Estoque() {
     valorPerdasAjustes: 0,
   });
   const [isLoading, setIsLoading] = useState(true);
+  const [erroCarga, setErroCarga] = useState("");
   const syncTimeoutRef = useRef(null);
 
   const carregarIndicadoresMes = useCallback(async (listaProdutos = []) => {
@@ -83,7 +87,8 @@ export default function Estoque() {
     const { data: ledgerMes, error } = await supabase
       .from("estoque_ledger")
       .select("produto_id, delta, origem_tipo, custo_total, custo_unitario")
-      .gte("created_at", inicioMesIso);
+      .gte("created_at", inicioMesIso)
+      .limit(5000);
 
     if (error) {
       console.error("Erro ao carregar indicadores do mês:", error);
@@ -103,7 +108,7 @@ export default function Estoque() {
       if (delta > 0) entradas += delta;
       if (delta < 0) saidas += Math.abs(delta);
 
-      if (ORIGENS_PERDA_AJUSTE.has(ev.origem_tipo)) {
+      if (delta < 0 && ORIGENS_PERDA_NEGATIVA.has(ev.origem_tipo)) {
         const custoUnit =
           Number(ev.custo_unitario) > 0
             ? Number(ev.custo_unitario)
@@ -122,18 +127,28 @@ export default function Estoque() {
   const fetchProdutos = useCallback(
     async ({ silencioso = false } = {}) => {
       if (!silencioso) setIsLoading(true);
-      const { data, error } = await supabase
-        .from("produtos")
-        .select("*")
-        .order("nome", { ascending: true });
+      try {
+        const { data, error } = await supabase
+          .from("produtos")
+          .select("*")
+          .order("nome", { ascending: true });
 
-      if (!error) {
-        const lista = data || [];
-        setItens(lista);
-        await carregarIndicadoresMes(lista);
+        if (error) {
+          console.error("Erro ao buscar produtos:", error);
+          setErroCarga("Não foi possível carregar os itens de estoque.");
+        } else {
+          setErroCarga("");
+          const lista = data || [];
+          setItens(lista);
+          await carregarIndicadoresMes(lista);
+        }
+      } catch (err) {
+        console.error("Erro de conexão ao carregar estoque:", err);
+        setErroCarga("Erro de conexão ao carregar os itens de estoque.");
+      } finally {
+        if (!silencioso) setIsLoading(false);
+        setRefreshKey((prev) => prev + 1);
       }
-      if (!silencioso) setIsLoading(false);
-      setRefreshKey((prev) => prev + 1);
     },
     [carregarIndicadoresMes]
   );
@@ -160,17 +175,15 @@ export default function Estoque() {
             const atualizado = payload.new;
             setItens((prev) => {
               const existe = prev.some((item) => item.id === atualizado.id);
-              const proximaLista = !existe
+              return !existe
                 ? [...prev, atualizado].sort((a, b) =>
                     (a.nome || "").localeCompare(b.nome || "")
                   )
                 : prev.map((item) =>
                     item.id === atualizado.id ? { ...item, ...atualizado } : item
                   );
-              carregarIndicadoresMes(proximaLista);
-              return proximaLista;
             });
-            setRefreshKey((prev) => prev + 1);
+            agendarSincronizacao();
           } else {
             agendarSincronizacao();
           }
@@ -226,23 +239,32 @@ export default function Estoque() {
   };
 
   const inativarProduto = async (produto) => {
+    if (inativandoId) return;
     const confirmacao = window.confirm(
       `Tem certeza que deseja inativar o item "${produto.nome}" do sistema?\nO estoque será zerado no ledger e ele não aparecerá mais em novas vendas.`
     );
     if (!confirmacao) return;
 
-    const saldoAtual = Number(produto.quantidade_atual || 0);
+    setInativandoId(produto.id);
 
     try {
-      if (saldoAtual > 0) {
+      const { data: prodAtual } = await supabase
+        .from("produtos")
+        .select("quantidade_atual")
+        .eq("id", produto.id)
+        .single();
+
+      const saldoAtual = Number(prodAtual?.quantidade_atual ?? produto.quantidade_atual ?? 0);
+
+      if (saldoAtual !== 0 && !isCategoriaServico(produto.categoria)) {
         const { error: ledgerError } = await supabase.rpc("registrar_evento_estoque", {
           p_produto_id: produto.id,
-          p_delta: -Math.abs(saldoAtual),
+          p_delta: -saldoAtual,
           p_origem_tipo: "INATIVACAO",
           p_origem_id: null,
           p_deposito_id: null,
           p_idempotency_key: `inativacao:${produto.id}:${Date.now()}`,
-          p_observacao: "Baixa de estoque (Item Inativado)",
+          p_observacao: "Zeramento de estoque (Item Inativado)",
         });
 
         if (ledgerError) {
@@ -268,6 +290,7 @@ export default function Estoque() {
       console.error("Erro inesperado ao inativar item:", err);
       alert("Erro inesperado ao inativar o item.");
     } finally {
+      setInativandoId(null);
       setMenuAbertoId(null);
     }
   };
@@ -290,7 +313,7 @@ export default function Estoque() {
   const totalSemEstoque = useMemo(
     () =>
       itensAtivos.filter(
-        (item) => item.categoria !== "Serviço" && Number(item.quantidade_atual || 0) <= 0
+        (item) => !isCategoriaServico(item.categoria) && Number(item.quantidade_atual || 0) <= 0
       ).length,
     [itensAtivos]
   );
@@ -299,7 +322,7 @@ export default function Estoque() {
     () =>
       itensAtivos.filter(
         (item) =>
-          item.categoria !== "Serviço" &&
+          !isCategoriaServico(item.categoria) &&
           Number(item.quantidade_atual || 0) <= Number(item.estoque_minimo || 0)
       ).length,
     [itensAtivos]
@@ -375,10 +398,11 @@ export default function Estoque() {
             <p className="text-sm font-medium text-slate-500">Custo Total em Estoque</p>
             <h3 className="text-2xl font-bold text-slate-800">
               {formatMoeda(
-                itensAtivos.reduce(
-                  (total, item) => total + Number(item.quantidade_atual || 0) * Number(item.custo_medio || 0),
-                  0
-                )
+                itensAtivos.reduce((total, item) => {
+                  if (isCategoriaServico(item.categoria)) return total;
+                  const qtd = Math.max(0, Number(item.quantidade_atual || 0));
+                  return total + qtd * Number(item.custo_medio || 0);
+                }, 0)
               )}
             </h3>
           </div>
@@ -415,6 +439,12 @@ export default function Estoque() {
           </span>
         </div>
       </div>
+
+      {erroCarga && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+          {erroCarga}
+        </div>
+      )}
 
       {/* Navegação por Abas */}
       <div className="flex gap-2 mb-6 border-b border-slate-200 overflow-x-auto">
@@ -720,7 +750,7 @@ export default function Estoque() {
       )}
 
       {abaAtiva === "reposicao" && (
-        <ReposicaoTab refreshKey={refreshKey} onMoverProduto={abrirMovimentacao} />
+        <ReposicaoTab refreshKey={refreshKey} produtos={itens} onMoverProduto={abrirMovimentacao} />
       )}
 
       {abaAtiva === "movimentacoes" && (
@@ -728,7 +758,7 @@ export default function Estoque() {
       )}
 
       {abaAtiva === "graficos" && (
-        <GraficosEstoque produtos={itensAtivos} refreshKey={refreshKey} />
+        <GraficosEstoque produtos={itensAtivos} todosProdutos={itens} refreshKey={refreshKey} />
       )}
 
       {/* Modais */}
@@ -750,6 +780,7 @@ export default function Estoque() {
         isOpen={isHistoricoOpen}
         onClose={() => setIsHistoricoOpen(false)}
         produto={produtoSelecionado}
+        refreshKey={refreshKey}
       />
     </div>
   );

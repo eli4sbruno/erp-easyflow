@@ -1,5 +1,5 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from "@/supabaseClient";
 
 // Importação dos Modais para as Ações Rápidas
@@ -45,10 +45,18 @@ const formatarVariacao = (pct) => {
   return `${sinal}${pct.toFixed(0)}% vs. mês ant.`;
 };
 
-export default function Dashboard({ setActiveTab }) {
-  const [userName, setUserName] = useState('Elias Bruno');
+const isStatusCancelado = (status) => {
+  const st = String(status || '').trim().toLowerCase();
+  return st === 'cancelada' || st === 'cancelado' || st === 'estornado';
+};
+
+export default function Dashboard() {
+  const navigate = useNavigate();
+  const [userName, setUserName] = useState('Usuário');
   const [isLoading, setIsLoading] = useState(true);
+  const [erroCarga, setErroCarga] = useState('');
   const syncTimeoutRef = useRef(null);
+  const reqIdRef = useRef(0);
 
   const [isModalVendaOpen, setIsModalVendaOpen] = useState(false);
   const [isModalPagamentoOpen, setIsModalPagamentoOpen] = useState(false);
@@ -66,9 +74,12 @@ export default function Dashboard({ setActiveTab }) {
   const [ultimasVendas, setUltimasVendas] = useState([]);
 
   const fetchDashboardData = useCallback(async ({ silencioso = false } = {}) => {
+    const reqId = ++reqIdRef.current;
     if (!silencioso) setIsLoading(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      if (reqId !== reqIdRef.current) return;
+
       if (user?.user_metadata?.full_name) {
         setUserName(user.user_metadata.full_name);
       } else if (user?.email) {
@@ -76,73 +87,95 @@ export default function Dashboard({ setActiveTab }) {
       }
 
       const hoje = new Date();
-      const primeiroDiaMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1).toISOString();
+      const primeiroDiaMes = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-01T00:00:00`;
 
-      const { data: summary, error: summaryError } = await supabase.rpc('get_dashboard_summary', {
-        mes_inicio: primeiroDiaMes
-      });
+      const [
+        { data: summary, error: summaryError },
+        { count: osCount, error: osError },
+        { data: ultimosPedidos, error: pedidosError },
+        { data: ultimasTransacoes, error: transacoesError },
+      ] = await Promise.all([
+        supabase.rpc('get_dashboard_summary', { mes_inicio: primeiroDiaMes }),
+        supabase
+          .from('producao')
+          .select('*', { count: 'exact', head: true })
+          .in('status', ['Pendente', 'Em Andamento']),
+        supabase
+          .from('vendas')
+          .select('id, servico, valor_total, status, created_at, clientes(nome_razao)')
+          .order('created_at', { ascending: false })
+          .limit(10),
+        supabase
+          .from('transacoes')
+          .select('id, cliente, descricao, valor, status, created_at')
+          .eq('tipo', 'receita')
+          .is('venda_id', null)
+          .order('created_at', { ascending: false })
+          .limit(10),
+      ]);
 
-      if (summaryError) {
-        console.error("Erro ao buscar resumo na RPC:", summaryError);
+      if (reqId !== reqIdRef.current) return;
+
+      if (summaryError) console.error("Erro ao buscar resumo na RPC:", summaryError);
+      if (osError) console.error("Erro ao buscar contagem de O.S:", osError);
+      if (pedidosError) console.error("Erro ao buscar pedidos recentes:", pedidosError);
+      if (transacoesError) console.error("Erro ao buscar transações recentes:", transacoesError);
+
+      if (summaryError || osError || pedidosError || transacoesError) {
+        setErroCarga('Alguns indicadores não puderam ser atualizados. Tente atualizar novamente.');
+      } else {
+        setErroCarga('');
       }
 
-      const { count: osCount } = await supabase
-        .from('producao')
-        .select('*', { count: 'exact', head: true })
-        .in('status', ['Pendente', 'Em Andamento']);
+      const listaPedidos = (ultimosPedidos || [])
+        .filter((v) => !isStatusCancelado(v.status))
+        .map((v) => ({
+          id: `pedido-${v.id}`,
+          origem: 'Pedido',
+          cliente: v.clientes?.nome_razao || 'Sem Nome',
+          servico: v.servico || 'Pedido de Venda',
+          valor_total: v.valor_total,
+          status: v.status,
+          data: new Date(v.created_at)
+        }));
 
-      const { data: ultimosPedidos } = await supabase
-        .from('vendas')
-        .select('id, servico, valor_total, status, created_at, clientes(nome_razao)')
-        .order('created_at', { ascending: false })
-        .limit(5);
+      const listaPdv = (ultimasTransacoes || [])
+        .filter((t) => !isStatusCancelado(t.status))
+        .map((t) => {
+          const desc = String(t.descricao || '');
+          const isPdv = desc.toLowerCase().includes('pdv') || desc.toLowerCase().includes('caixa rápido');
+          return {
+            id: `trans-${t.id}`,
+            origem: isPdv ? 'PDV' : 'Financeiro',
+            cliente: t.cliente || 'Cliente Balcão',
+            servico: t.descricao || 'Receita Direta',
+            valor_total: t.valor,
+            status: t.status === 'Pago' ? 'Concluído' : t.status,
+            data: new Date(t.created_at)
+          };
+        });
 
-      const { data: ultimasTransacoes } = await supabase
-        .from('transacoes')
-        .select('id, cliente, descricao, valor, status, created_at')
-        .eq('tipo', 'receita')
-        .is('venda_id', null)
-        .order('created_at', { ascending: false })
-        .limit(5);
+      if (!pedidosError && !transacoesError) {
+        const mesclado = [...listaPedidos, ...listaPdv]
+          .sort((a, b) => b.data - a.data)
+          .slice(0, 5);
+        setUltimasVendas(mesclado);
+      }
 
-      const listaPedidos = (ultimosPedidos || []).map(v => ({
-        id: `pedido-${v.id}`,
-        origem: 'Pedido',
-        cliente: v.clientes?.nome_razao || 'Sem Nome',
-        servico: v.servico || 'Pedido de Venda',
-        valor_total: v.valor_total,
-        status: v.status,
-        data: new Date(v.created_at)
+      setKpis((prev) => ({
+        vendasMes: summaryError ? prev.vendasMes : (summary?.faturamento_total || 0),
+        vendasMesAnterior: summaryError ? prev.vendasMesAnterior : (summary?.faturamento_mes_anterior ?? null),
+        osPendentes: osError ? prev.osPendentes : (osCount || 0),
+        saldoMensal: summaryError ? prev.saldoMensal : (summary?.saldo_liquido || 0),
+        saldoMesAnterior: summaryError ? prev.saldoMesAnterior : (summary?.saldo_mes_anterior ?? null),
+        alertasEstoque: summaryError ? prev.alertasEstoque : (summary?.alertas_estoque || 0),
       }));
-
-      const listaPdv = (ultimasTransacoes || []).map(t => ({
-        id: `pdv-${t.id}`,
-        origem: 'PDV',
-        cliente: t.cliente || 'Cliente Balcão',
-        servico: t.descricao || 'Caixa Rápido',
-        valor_total: t.valor,
-        status: t.status === 'Pago' ? 'Concluído' : t.status,
-        data: new Date(t.created_at)
-      }));
-
-      const mesclado = [...listaPedidos, ...listaPdv]
-        .sort((a, b) => b.data - a.data)
-        .slice(0, 5);
-
-      setUltimasVendas(mesclado);
-
-      setKpis({
-        vendasMes: summary?.faturamento_total || 0,
-        vendasMesAnterior: summary?.faturamento_mes_anterior ?? null,
-        osPendentes: osCount || 0,
-        saldoMensal: summary?.saldo_liquido || 0,
-        saldoMesAnterior: summary?.saldo_mes_anterior ?? null,
-        alertasEstoque: summary?.alertas_estoque || 0
-      });
     } catch (error) {
+      if (reqId !== reqIdRef.current) return;
       console.error("Erro ao carregar Dashboard:", error);
+      setErroCarga('Erro de conexão ao carregar o Dashboard.');
     } finally {
-      if (!silencioso) setIsLoading(false);
+      if (reqId === reqIdRef.current && !silencioso) setIsLoading(false);
     }
   }, []);
 
@@ -193,6 +226,10 @@ export default function Dashboard({ setActiveTab }) {
         return 'bg-green-100 text-green-700';
       case 'Pendente':
         return 'bg-yellow-100 text-yellow-700';
+      case 'Cancelada':
+      case 'Cancelado':
+      case 'Estornado':
+        return 'bg-red-100 text-red-700';
       default:
         return 'bg-slate-100 text-slate-800';
     }
@@ -220,12 +257,18 @@ export default function Dashboard({ setActiveTab }) {
         </button>
       </div>
 
+      {erroCarga && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 px-4 py-2.5 rounded-xl text-xs font-semibold">
+          {erroCarga}
+        </div>
+      )}
+
       {/* GRID DE CARDS PRINCIPAIS */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
 
         {/* Card 1: Faturamento */}
         <div
-          onClick={() => setActiveTab('vendas')}
+          onClick={() => navigate('/vendas')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
           <div className="flex items-center gap-3 mb-5 relative z-10">
@@ -254,7 +297,7 @@ export default function Dashboard({ setActiveTab }) {
 
         {/* Card 2: Produção */}
         <div
-          onClick={() => setActiveTab('producao')}
+          onClick={() => navigate('/producao')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
           <div className="flex items-center gap-3 mb-5 relative z-10">
@@ -276,7 +319,7 @@ export default function Dashboard({ setActiveTab }) {
 
         {/* Card 3: Financeiro */}
         <div
-          onClick={() => setActiveTab('financeiro')}
+          onClick={() => navigate('/financeiro')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
           <div className="flex items-center gap-3 mb-5 relative z-10">
@@ -292,11 +335,11 @@ export default function Dashboard({ setActiveTab }) {
 
           <div className="flex items-center gap-2 relative z-10">
             <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
-              pctSaldo === null || pctSaldo >= 0
+              (pctSaldo === null ? kpis.saldoMensal >= 0 : pctSaldo >= 0)
                 ? 'bg-green-100/80 text-green-700 border-green-200/50'
                 : 'bg-red-100/80 text-red-700 border-red-200/50'
             }`}>
-              {pctSaldo !== null && pctSaldo < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
+              {(pctSaldo === null ? kpis.saldoMensal < 0 : pctSaldo < 0) ? <TrendingDownIcon /> : <TrendingUpIcon />}
               {formatarVariacao(pctSaldo)}
             </span>
           </div>
@@ -305,7 +348,7 @@ export default function Dashboard({ setActiveTab }) {
 
         {/* Card 4: Estoque */}
         <div
-          onClick={() => setActiveTab('estoque')}
+          onClick={() => navigate('/estoque')}
           className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
         >
           <div className="flex items-center gap-3 mb-5 relative z-10">
@@ -342,7 +385,7 @@ export default function Dashboard({ setActiveTab }) {
         <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
           <div className="flex justify-between items-center mb-5">
             <h3 className="font-bold text-lg text-slate-800">Vendas e Faturamentos Recentes</h3>
-            <button onClick={() => setActiveTab('vendas')} className="text-[13px] font-bold text-[#0F4C81] hover:underline bg-[#0F4C81]/5 px-3 py-1.5 rounded-lg transition-colors">
+            <button type="button" onClick={() => navigate('/vendas')} className="text-[13px] font-bold text-[#0F4C81] hover:underline bg-[#0F4C81]/5 px-3 py-1.5 rounded-lg transition-colors">
               Ver todas
             </button>
           </div>

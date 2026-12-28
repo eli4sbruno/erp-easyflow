@@ -1,5 +1,4 @@
-"use client";
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 
 // Ícone do Google em SVG
@@ -12,66 +11,121 @@ const GoogleIcon = () => (
   </svg>
 );
 
-export default function Login({ onLoginSuccess }) {
-  const [view, setView] = useState('login'); // 'login', 'register', 'forgot'
+export default function Login({ onLoginSuccess, isRecoveryMode = false, onRecoveryDone }) {
+  const [view, setView] = useState(isRecoveryMode ? 'reset' : 'login'); // 'login', 'register', 'forgot', 'reset'
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState({ text: '', type: '' }); // type: 'error' ou 'success'
+  const redirectTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    if (isRecoveryMode) {
+      setView('reset');
+    }
+  }, [isRecoveryMode]);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimeoutRef.current) clearTimeout(redirectTimeoutRef.current);
+    };
+  }, []);
+
+  const agendarTrocaView = (proximaView, callback) => {
+    if (redirectTimeoutRef.current) clearTimeout(redirectTimeoutRef.current);
+    redirectTimeoutRef.current = setTimeout(() => {
+      if (callback) callback();
+      else setView(proximaView);
+    }, 2500);
+  };
 
   const handleAuth = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     setMessage({ text: '', type: '' });
 
-    if (view === 'login') {
-      // ---------------- LOGIN ----------------
-      const { error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error) {
-        setMessage({ text: 'E-mail ou senha incorretos.', type: 'error' });
-      } else {
-        if (onLoginSuccess) onLoginSuccess();
+    try {
+      if (view === 'login') {
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error) {
+          setMessage({ text: 'E-mail ou senha incorretos.', type: 'error' });
+        } else if (onLoginSuccess) {
+          onLoginSuccess();
+        }
+      } else if (view === 'register') {
+        const { error } = await supabase.auth.signUp({ email, password });
+        if (error) {
+          setMessage({ text: error.message, type: 'error' });
+        } else {
+          setMessage({ text: 'Conta criada! Verifique seu e-mail para confirmar.', type: 'success' });
+          agendarTrocaView('login');
+        }
+      } else if (view === 'forgot') {
+        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+          redirectTo: window.location.origin,
+        });
+        if (error) {
+          setMessage({ text: error.message, type: 'error' });
+        } else {
+          setMessage({ text: 'Link de recuperação enviado para o seu e-mail.', type: 'success' });
+          agendarTrocaView('login');
+        }
+      } else if (view === 'reset') {
+        if (password.length < 6) {
+          setMessage({ text: 'A nova senha deve ter pelo menos 6 caracteres.', type: 'error' });
+          return;
+        }
+        if (password !== confirmPassword) {
+          setMessage({ text: 'As senhas não conferem.', type: 'error' });
+          return;
+        }
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error) {
+          setMessage({ text: error.message, type: 'error' });
+        } else {
+          setMessage({ text: 'Senha redefinida com sucesso! Redirecionando...', type: 'success' });
+          setPassword('');
+          setConfirmPassword('');
+          agendarTrocaView('login', () => {
+            if (onRecoveryDone) onRecoveryDone();
+            else setView('login');
+          });
+        }
       }
-
-    } else if (view === 'register') {
-      // ---------------- CADASTRO ----------------
-      const { error } = await supabase.auth.signUp({ email, password });
-      if (error) {
-        setMessage({ text: error.message, type: 'error' });
-      } else {
-        setMessage({ text: 'Conta criada! Verifique seu e-mail para confirmar.', type: 'success' });
-        setTimeout(() => setView('login'), 3000);
-      }
-
-    } else if (view === 'forgot') {
-      // ---------------- RECUPERAR SENHA ----------------
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin, // Volta para o site após redefinir
-      });
-      if (error) {
-        setMessage({ text: error.message, type: 'error' });
-      } else {
-        setMessage({ text: 'Link de recuperação enviado para o seu e-mail.', type: 'success' });
-        setTimeout(() => setView('login'), 3000);
-      }
+    } catch (err) {
+      setMessage({ text: err?.message || 'Erro de conexão. Tente novamente.', type: 'error' });
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   const handleGoogleLogin = async () => {
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: window.location.origin
-      }
-    });
-    if (error) setMessage({ text: error.message, type: 'error' });
+    if (loading) return;
+    setLoading(true);
+    setMessage({ text: '', type: '' });
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: window.location.origin
+        }
+      });
+      if (error) setMessage({ text: error.message, type: 'error' });
+    } catch (err) {
+      setMessage({ text: err?.message || 'Erro ao conectar com o Google.', type: 'error' });
+    } finally {
+      setLoading(false);
+    }
   };
 
   const toggleView = (newView) => {
+    if (redirectTimeoutRef.current) clearTimeout(redirectTimeoutRef.current);
     setView(newView);
     setMessage({ text: '', type: '' });
     setPassword('');
+    setConfirmPassword('');
   };
 
   return (
@@ -92,6 +146,7 @@ export default function Login({ onLoginSuccess }) {
             {view === 'login' && 'Acesse sua conta'}
             {view === 'register' && 'Crie sua nova conta'}
             {view === 'forgot' && 'Recuperar Senha'}
+            {view === 'reset' && 'Definir Nova Senha'}
           </h2>
 
           {message.text && (
@@ -101,22 +156,26 @@ export default function Login({ onLoginSuccess }) {
           )}
 
           <form onSubmit={handleAuth} className="space-y-5">
-            <div>
-              <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">E-mail</label>
-              <input 
-                type="email" 
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                placeholder="seu@email.com" 
-                className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] transition-colors text-slate-700 font-medium"
-              />
-            </div>
+            {view !== 'reset' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">E-mail</label>
+                <input 
+                  type="email" 
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  placeholder="seu@email.com" 
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] transition-colors text-slate-700 font-medium"
+                />
+              </div>
+            )}
 
             {view !== 'forgot' && (
               <div>
                 <div className="flex justify-between items-center mb-2">
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide">Senha</label>
+                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide">
+                    {view === 'reset' ? 'Nova Senha' : 'Senha'}
+                  </label>
                   {view === 'login' && (
                     <button type="button" onClick={() => toggleView('forgot')} className="text-xs font-bold text-[#1B9C85] hover:underline">
                       Esqueceu a senha?
@@ -128,6 +187,22 @@ export default function Login({ onLoginSuccess }) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
+                  minLength={view === 'reset' || view === 'register' ? 6 : undefined}
+                  placeholder="••••••••" 
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] transition-colors text-slate-700 font-medium"
+                />
+              </div>
+            )}
+
+            {view === 'reset' && (
+              <div>
+                <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Confirmar Nova Senha</label>
+                <input 
+                  type="password" 
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
+                  minLength={6}
                   placeholder="••••••••" 
                   className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F4C81] focus:ring-1 focus:ring-[#0F4C81] transition-colors text-slate-700 font-medium"
                 />
@@ -142,13 +217,14 @@ export default function Login({ onLoginSuccess }) {
               {loading ? 'Aguarde...' : (
                 view === 'login' ? 'Entrar no Sistema' : 
                 view === 'register' ? 'Criar Conta' : 
+                view === 'reset' ? 'Salvar Nova Senha' :
                 'Enviar link de recuperação'
               )}
             </button>
           </form>
 
           {/* Divisor "ou" e Login com Google (Apenas visível em Login e Cadastro) */}
-          {view !== 'forgot' && (
+          {view !== 'forgot' && view !== 'reset' && (
             <>
               <div className="flex items-center my-6">
                 <div className="flex-1 border-t border-slate-200"></div>
@@ -158,8 +234,9 @@ export default function Login({ onLoginSuccess }) {
 
               <button 
                 type="button"
+                disabled={loading}
                 onClick={handleGoogleLogin}
-                className="w-full py-3 bg-white border-2 border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl font-bold transition-all flex items-center justify-center gap-3 active:scale-95"
+                className="w-full py-3 bg-white border-2 border-slate-200 hover:bg-slate-50 text-slate-700 rounded-xl font-bold transition-all flex items-center justify-center gap-3 active:scale-95 disabled:opacity-60"
               >
                 <GoogleIcon />
                 Continuar com o Google
@@ -170,13 +247,13 @@ export default function Login({ onLoginSuccess }) {
           {/* Links de Rodapé */}
           <div className="mt-8 text-center text-sm font-medium text-slate-500">
             {view === 'login' && (
-              <p>Não tem uma conta? <button onClick={() => toggleView('register')} className="text-[#0F4C81] font-bold hover:underline">Cadastre-se</button></p>
+              <p>Não tem uma conta? <button type="button" onClick={() => toggleView('register')} className="text-[#0F4C81] font-bold hover:underline">Cadastre-se</button></p>
             )}
             {view === 'register' && (
-              <p>Já tem uma conta? <button onClick={() => toggleView('login')} className="text-[#0F4C81] font-bold hover:underline">Faça login</button></p>
+              <p>Já tem uma conta? <button type="button" onClick={() => toggleView('login')} className="text-[#0F4C81] font-bold hover:underline">Faça login</button></p>
             )}
             {view === 'forgot' && (
-              <p><button onClick={() => toggleView('login')} className="text-[#0F4C81] font-bold hover:underline flex items-center justify-center gap-1 w-full"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg> Voltar para o login</button></p>
+              <p><button type="button" onClick={() => toggleView('login')} className="text-[#0F4C81] font-bold hover:underline flex items-center justify-center gap-1 w-full"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg> Voltar para o login</button></p>
             )}
           </div>
 

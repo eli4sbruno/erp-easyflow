@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import ModalNovoCliente from "@/modules/clientes/components/ModalNovoCliente";
-import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
-import { supabase } from "@/supabaseClient";
+import ModalNovoCliente from '@/modules/clientes/components/ModalNovoCliente';
+import ModalPagamento from '@/modules/financeiro/components/ModalPagamento';
+import { supabase } from '@/supabaseClient';
 
 // --- Ícones ---
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
@@ -13,8 +13,51 @@ const OSIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" 
 const UserAddIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path></svg>;
 const TruckIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>;
 
-const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
-const parseMoedaToNumber = (v) => Number(v.toString().replace(/\./g, '').replace(',', '.'));
+const formatMoeda = (v) =>
+  new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
+
+const parseMoedaInput = (raw) => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const texto = String(raw ?? '').trim().replace(/R\$/gi, '').replace(/\s+/g, '');
+  if (!texto) return 0;
+  if (texto.includes(',')) {
+    const num = Number(texto.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^\d{1,3}(\.\d{3})+$/.test(texto)) {
+    const num = Number(texto.replace(/\./g, ''));
+    return Number.isFinite(num) ? num : 0;
+  }
+  const num = Number(texto);
+  return Number.isFinite(num) ? num : 0;
+};
+
+const parseMoedaStrict = (raw) => {
+  const texto = String(raw ?? '').trim().replace(/R\$/gi, '').replace(/\s+/g, '');
+  if (!texto) return NaN;
+  if (texto.includes(',')) {
+    return Number(texto.replace(/\./g, '').replace(',', '.'));
+  }
+  if (/^\d{1,3}(\.\d{3})+$/.test(texto)) {
+    return Number(texto.replace(/\./g, ''));
+  }
+  return Number(texto);
+};
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || '').trim().toLowerCase();
+  return norm === 'serviço' || norm === 'servico';
+};
+
+const formatarDecimalBR = (raw) => {
+  const num = parseMoedaInput(raw);
+  if (!num) return '';
+  return num.toFixed(2).replace('.', ',');
+};
+
+const dataLocalISO = () => new Date().toLocaleDateString('en-CA');
 
 const formatarNumeroPedido = (pedido) => {
   if (pedido?.numero_pedido != null) {
@@ -36,13 +79,15 @@ const normalizarStatusCheckout = (st) => {
   return st || 'Orçamento';
 };
 
-export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSuccess: propOnSuccess, pedidoSelecionado }) {
+export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSuccess: propOnSuccess, pedidoSelecionado, clienteInicial }) {
   const [etapaAtual, setEtapaAtual] = useState(1);
 
   const [isNovoClienteOpen, setIsNovoClienteOpen] = useState(false);
   const [showCheckout, setShowCheckout] = useState(false);
   const [vendaGerada, setVendaGerada] = useState(null);
-  const dataHoje = new Date().toISOString().split('T')[0];
+  const [statusAlvoCheckout, setStatusAlvoCheckout] = useState('Entregue');
+  const [jaPossuiCobranca, setJaPossuiCobranca] = useState(false);
+  const dataHoje = dataLocalISO();
 
   const salvandoRef = useRef(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -80,10 +125,27 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const [observacoes, setObservacoes] = useState('');
   const [dataPedido, setDataPedido] = useState(dataHoje);
 
-  const subtotalCarrinho = itensPedido.reduce((acc, item) => acc + (item.qtd * item.precoUnitario), 0);
-  const valorDesconto = parseMoedaToNumber(desconto || 0);
-  const totalCalculado = subtotalCarrinho - (isNaN(valorDesconto) ? 0 : valorDesconto);
-  const totalCarrinho = Math.max(0, totalCalculado);
+  const subtotalCarrinho = round2(itensPedido.reduce((acc, item) => acc + (Number(item.qtd || 0) * Number(item.precoUnitario || 0)), 0));
+  const valorDesconto = round2(Math.min(subtotalCarrinho, Math.max(0, parseMoedaInput(desconto))));
+  const totalCarrinho = round2(Math.max(0, subtotalCarrinho - valorDesconto));
+
+  const resetForm = () => {
+    setEtapaAtual(1);
+    setItensPedido([]); setProdutoBusca(''); setNovoItemDesc(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
+    setProdutosSugeridos([]); setShowSugestoesProduto(false);
+    setClientesSugeridos([]); setShowSugestoes(false);
+    setClienteBusca(''); setClienteTelefone(''); setClienteEndereco(''); setClienteSelecionadoObj(null);
+    setMetodoEntrega('Balcão'); setEnderecoEntrega('');
+    setStatus('Orçamento'); setDesconto(''); setObservacoes(''); setCondicaoPagamento('À Vista');
+    setVendedor('Elias Bruno'); setDataPedido(dataLocalISO());
+    salvandoRef.current = false;
+    setIsSaving(false);
+
+    setGerarOSVinculada(false); setOsDescricao(''); setOsPrazo(''); setOsResponsavel('Elias Bruno');
+    setVendaGerada(null);
+    setStatusAlvoCheckout('Entregue');
+    setJaPossuiCobranca(false);
+  };
 
   useEffect(() => {
     if (!gerarOSVinculada && status === 'Em Produção') {
@@ -92,21 +154,34 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   }, [gerarOSVinculada, status]);
 
   useEffect(() => {
-    const carregarItensDoPedido = async () => {
+    if (!isOpen) return;
+    let cancelado = false;
+
+    const carregarDetalhesDoPedido = async () => {
       if (!pedidoSelecionado?.id) return;
-      if (Array.isArray(pedidoSelecionado.itens) && pedidoSelecionado.itens.length > 0) {
-        setItensPedido(pedidoSelecionado.itens);
-        return;
-      }
 
-      const { data, error } = await supabase
-        .from('itens_venda')
-        .select('id, produto_id, descricao, quantidade, preco_unitario')
-        .eq('venda_id', pedidoSelecionado.id);
+      const [resItens, resOS, resTrans] = await Promise.all([
+        Array.isArray(pedidoSelecionado.itens) && pedidoSelecionado.itens.length > 0
+          ? Promise.resolve({ data: null, error: null })
+          : supabase
+              .from('itens_venda')
+              .select('id, produto_id, descricao, quantidade, preco_unitario')
+              .eq('venda_id', pedidoSelecionado.id),
+        supabase
+          .from('producao')
+          .select('id, descricao_solicitacao, descricao, data_conclusao, responsavel, status')
+          .eq('venda_id', pedidoSelecionado.id),
+        supabase
+          .from('transacoes')
+          .select('id, status')
+          .eq('venda_id', pedidoSelecionado.id),
+      ]);
 
-      if (!error && data) {
+      if (cancelado) return;
+
+      if (!resItens.error && resItens.data) {
         setItensPedido(
-          data.map((i) => ({
+          resItens.data.map((i) => ({
             id: i.id,
             produto_id: i.produto_id,
             descricao: i.descricao,
@@ -115,42 +190,82 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           }))
         );
       }
+
+      if (!resOS.error && resOS.data) {
+        const osAtiva = resOS.data.find((o) => String(o.status || '').trim().toLowerCase() !== 'cancelada');
+        if (osAtiva) {
+          setGerarOSVinculada(true);
+          setOsDescricao(osAtiva.descricao_solicitacao || osAtiva.descricao || '');
+          setOsPrazo(osAtiva.data_conclusao ? String(osAtiva.data_conclusao).slice(0, 10) : '');
+          setOsResponsavel(osAtiva.responsavel || 'Elias Bruno');
+        }
+      }
+
+      if (!resTrans.error && resTrans.data) {
+        const temAtiva = resTrans.data.some((t) => {
+          const st = String(t.status || '').trim().toLowerCase();
+          return st !== 'cancelado' && st !== 'cancelada' && st !== 'estornado';
+        });
+        setJaPossuiCobranca(temAtiva);
+      }
     };
 
-    if (pedidoSelecionado) {
+    if (pedidoSelecionado && pedidoSelecionado.id) {
       setEtapaAtual(1);
       setItensPedido(pedidoSelecionado.itens || []);
-      carregarItensDoPedido();
+      setProdutoBusca(''); setNovoItemDesc(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
+      setProdutosSugeridos([]); setShowSugestoesProduto(false);
+      setClientesSugeridos([]); setShowSugestoes(false);
+      setOsDescricao(''); setOsPrazo(''); setOsResponsavel(pedidoSelecionado.vendedor || 'Elias Bruno');
+      setJaPossuiCobranca(false);
+
       setClienteBusca(pedidoSelecionado.clientes?.nome_razao || pedidoSelecionado.cliente || '');
       setClienteTelefone(pedidoSelecionado.clientes?.telefone || '');
-      if (pedidoSelecionado.cliente_id) setClienteSelecionadoObj({ id: pedidoSelecionado.cliente_id });
+      setClienteEndereco(pedidoSelecionado.endereco_entrega || '');
+      if (pedidoSelecionado.cliente_id) {
+        setClienteSelecionadoObj({
+          id: pedidoSelecionado.cliente_id,
+          nome_razao: pedidoSelecionado.clientes?.nome_razao || pedidoSelecionado.cliente || '',
+        });
+      } else {
+        setClienteSelecionadoObj(null);
+      }
       const temOS = Boolean(pedidoSelecionado.tem_os);
       setGerarOSVinculada(temOS);
       const stNorm = normalizarStatusCheckout(pedidoSelecionado.status);
       setStatus(stNorm === 'Em Produção' && !temOS ? 'Orçamento' : stNorm);
-      setDesconto(pedidoSelecionado.desconto || '');
+      setDesconto(formatarDecimalBR(pedidoSelecionado.desconto));
+      setVendedor(pedidoSelecionado.vendedor || 'Elias Bruno');
+      setDataPedido(
+        pedidoSelecionado.data ? String(pedidoSelecionado.data).slice(0, 10) : dataLocalISO()
+      );
       setMetodoEntrega(pedidoSelecionado.metodo_entrega || 'Balcão');
       setEnderecoEntrega(pedidoSelecionado.endereco_entrega || '');
       setObservacoes(pedidoSelecionado.observacoes || '');
       setCondicaoPagamento(pedidoSelecionado.condicao_pagamento || 'À Vista');
       setVendaGerada(pedidoSelecionado);
+
+      carregarDetalhesDoPedido();
     } else {
       resetForm();
+      if (clienteInicial) {
+        const nomeIni = clienteInicial.nome_razao || clienteInicial.nome || '';
+        const telIni = clienteInicial.telefone || clienteInicial.tel || '';
+        const endIni = clienteInicial.logradouro || '';
+        setClienteBusca(nomeIni);
+        setClienteTelefone(telIni);
+        setClienteEndereco(endIni);
+        setEnderecoEntrega(endIni);
+        if (clienteInicial.id) {
+          setClienteSelecionadoObj(clienteInicial);
+        }
+      }
     }
-  }, [pedidoSelecionado, isOpen]);
 
-  const resetForm = () => {
-    setEtapaAtual(1);
-    setItensPedido([]); setProdutoBusca(''); setNovoItemDesc(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
-    setClienteBusca(''); setClienteTelefone(''); setClienteEndereco(''); setClienteSelecionadoObj(null);
-    setMetodoEntrega('Balcão'); setEnderecoEntrega('');
-    setStatus('Orçamento'); setDesconto(''); setObservacoes('');
-    salvandoRef.current = false;
-    setIsSaving(false);
-
-    setGerarOSVinculada(false); setOsDescricao(''); setOsPrazo(''); setOsResponsavel('Elias Bruno');
-    setVendaGerada(null);
-  };
+    return () => {
+      cancelado = true;
+    };
+  }, [pedidoSelecionado, clienteInicial, isOpen]);
 
   const fecharSugestoes = () => {
     setShowSugestoes(false);
@@ -166,28 +281,32 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   };
 
   const selecionarProduto = (produto) => {
-    setProdutoBusca(produto.nome); setNovoItemDesc(produto.nome);
-    setNovoItemValor(produto.preco_venda ? produto.preco_venda.toString() : '');
+    setProdutoBusca(produto.nome);
+    setNovoItemDesc(produto.nome);
+    setNovoItemValor(formatarDecimalBR(produto.preco_venda));
     setNovoItemProdutoId(produto.id);
+    setShowSugestoesProduto(false);
     document.getElementById('input-qtd')?.focus();
   };
 
   const adicionarItem = () => {
-    if (!novoItemDesc || !novoItemValor) return alert('Preencha descrição e valor.');
-    const valorTratado = Number(novoItemValor.toString().replace(/\./g, '').replace(',', '.'));
-    if (isNaN(valorTratado)) return alert('Valor inválido.');
+    if (!novoItemDesc.trim() || !String(novoItemValor).trim()) return alert('Preencha descrição e valor.');
+    const valorTratado = parseMoedaStrict(novoItemValor);
+    if (!Number.isFinite(valorTratado) || valorTratado < 0) return alert('Valor unitário inválido.');
+    const qtdNum = Number(novoItemQtd);
+    if (!Number.isFinite(qtdNum) || qtdNum <= 0) return alert('Informe uma quantidade maior que zero.');
 
     const carrinhoNovo = [...itensPedido, {
       id: Date.now(),
       produto_id: novoItemProdutoId,
-      descricao: novoItemDesc,
-      qtd: Number(novoItemQtd),
-      precoUnitario: valorTratado
+      descricao: novoItemDesc.trim(),
+      qtd: qtdNum,
+      precoUnitario: round2(valorTratado),
     }];
     setItensPedido(carrinhoNovo);
 
     if (!osDescricao) {
-      setOsDescricao(carrinhoNovo.map(i => `${i.qtd}x ${i.descricao}`).join('\n'));
+      setOsDescricao(carrinhoNovo.map((i) => `${i.qtd}x ${i.descricao}`).join('\n'));
     }
 
     setNovoItemDesc(''); setProdutoBusca(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
@@ -195,13 +314,18 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     setProdutosSugeridos([]);
   };
 
-  const removerItem = (id) => setItensPedido(itensPedido.filter(item => item.id !== id));
+  const removerItem = (id) => setItensPedido(itensPedido.filter((item) => item.id !== id));
 
   const buscarClientes = async (termo) => {
     setClienteBusca(termo);
     if (clienteSelecionadoObj && termo !== clienteSelecionadoObj?.nome_razao) setClienteSelecionadoObj(null);
     if (termo.length < 2) { setClientesSugeridos([]); setShowSugestoes(false); return; }
-    const { data } = await supabase.from('clientes').select('id, nome_razao, telefone, logradouro').ilike('nome_razao', `%${termo}%`).limit(5);
+    const { data } = await supabase
+      .from('clientes')
+      .select('id, nome_razao, telefone, logradouro')
+      .eq('ativo', true)
+      .ilike('nome_razao', `%${termo}%`)
+      .limit(5);
     if (data) { setClientesSugeridos(data); setShowSugestoes(true); }
   };
 
@@ -215,14 +339,97 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   };
 
   const proximaEtapa = () => {
-    if (etapaAtual === 1 && itensPedido.length === 0) return alert("Adicione pelo menos um item ao pedido.");
-    if (etapaAtual === 2 && !clienteBusca.trim()) return alert("O nome do cliente é obrigatório.");
-    if (etapaAtual === 2 && gerarOSVinculada && !osDescricao.trim()) return alert("Preencha os Detalhes da Ordem de Serviço ou desmarque a opção.");
-    if (etapaAtual === 2 && metodoEntrega !== 'Balcão' && !enderecoEntrega.trim()) return alert("Preencha o endereço de entrega.");
+    if (etapaAtual === 1 && itensPedido.length === 0) return alert('Adicione pelo menos um item ao pedido.');
+    if (etapaAtual === 2 && !clienteBusca.trim()) return alert('O nome do cliente é obrigatório.');
+    if (etapaAtual === 2 && gerarOSVinculada && !osDescricao.trim()) return alert('Preencha os Detalhes da Ordem de Serviço ou desmarque a opção.');
+    if (etapaAtual === 2 && metodoEntrega !== 'Balcão' && !enderecoEntrega.trim()) return alert('Preencha o endereço de entrega.');
     setEtapaAtual(etapaAtual + 1);
   };
 
   const voltarEtapa = () => setEtapaAtual(etapaAtual - 1);
+
+  const verificarCobrancaExistente = async (vendaId) => {
+    if (!vendaId) return false;
+    const { data, error } = await supabase
+      .from('transacoes')
+      .select('id, status')
+      .eq('venda_id', vendaId);
+
+    if (error) {
+      throw new Error(`Erro ao verificar cobranças existentes: ${error.message}`);
+    }
+    return (data || []).some((t) => {
+      const st = String(t.status || '').trim().toLowerCase();
+      return st !== 'cancelado' && st !== 'cancelada' && st !== 'estornado';
+    });
+  };
+
+  const aplicarEfetivacaoEstoque = async (vendaId) => {
+    const { data: itensInseridos, error: erroItens } = await supabase
+      .from('itens_venda')
+      .select('id, produto_id, quantidade, produtos(categoria)')
+      .eq('venda_id', vendaId);
+
+    if (erroItens) {
+      throw new Error(`Erro ao consultar itens para baixa de estoque: ${erroItens.message}`);
+    }
+
+    if (itensInseridos?.length > 0) {
+      for (const itemSalvo of itensInseridos) {
+        if (!itemSalvo.produto_id || Number(itemSalvo.quantidade || 0) <= 0) continue;
+        if (isCategoriaServico(itemSalvo.produtos?.categoria)) continue;
+        const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
+          p_produto_id: itemSalvo.produto_id,
+          p_delta: -Math.abs(Number(itemSalvo.quantidade)),
+          p_origem_tipo: 'VENDA',
+          p_origem_id: String(vendaId),
+          p_deposito_id: null,
+          p_idempotency_key: `venda:${vendaId}:item:${itemSalvo.id}:baixa`,
+          p_observacao: `Saída referente à efetivação do pedido #${String(vendaId).slice(0, 8)}`,
+        });
+
+        if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
+          throw new Error(erroLedger.message);
+        }
+      }
+    }
+  };
+
+  const confirmarCheckoutPosPagamento = async () => {
+    const vendaId = vendaGerada?.id || pedidoSelecionado?.id;
+    if (!vendaId) return;
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new Error('Sessão expirada ao confirmar pedido.');
+
+    const statusPos = statusAlvoCheckout === 'Em Produção' ? 'Em Produção' : 'Entregue';
+    const { data: vendaAtualizada, error } = await supabase
+      .from('vendas')
+      .update({ status: statusPos })
+      .eq('id', vendaId)
+      .select()
+      .single();
+
+    if (error) {
+      throw new Error(`Pagamento salvo, mas houve erro ao atualizar o status do pedido: ${error.message}`);
+    }
+
+    if (vendaAtualizada) {
+      setVendaGerada(vendaAtualizada);
+      setStatus(statusPos);
+    }
+
+    if (isStatusEfetivado(statusPos)) {
+      await aplicarEfetivacaoEstoque(vendaId);
+    }
+
+    setJaPossuiCobranca(true);
+    setShowCheckout(false);
+    propOnSuccess && propOnSuccess();
+    propOnClose();
+  };
 
   const handleFinalizar = async (acao = 'salvar') => {
     if (salvandoRef.current || isSaving) return;
@@ -230,11 +437,24 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     setIsSaving(true);
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
       if (!user) {
-        alert("Erro: Sessão não encontrada. Faça login novamente.");
+        alert('Erro: Sessão não encontrada. Faça login novamente.');
         return;
+      }
+
+      const currentId = vendaGerada?.id || pedidoSelecionado?.id;
+
+      if (acao === 'checkout' && currentId) {
+        const jaCobrado = await verificarCobrancaExistente(currentId);
+        if (jaCobrado) {
+          setJaPossuiCobranca(true);
+          alert('Este pedido já possui lançamento financeiro ativo. Use "Salvar Alterações" ou estorne o lançamento anterior antes de cobrar novamente.');
+          return;
+        }
       }
 
       let clienteId = clienteSelecionadoObj?.id;
@@ -243,11 +463,12 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         const { data: novoCli, error: erroCli } = await supabase
           .from('clientes')
           .insert([{
-            nome_razao: clienteBusca,
+            user_id: user.id,
+            nome_razao: clienteBusca.trim(),
             telefone: clienteTelefone,
             logradouro: clienteEndereco,
             estagio_funil: 'Prospecção',
-            status_temperatura: 'Frio'
+            status_temperatura: 'Frio',
           }])
           .select('id')
           .single();
@@ -256,7 +477,10 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           alert(`Erro ao cadastrar cliente: ${erroCli.message}`);
           return;
         }
-        if (novoCli) clienteId = novoCli.id;
+        if (novoCli) {
+          clienteId = novoCli.id;
+          setClienteSelecionadoObj({ id: novoCli.id, nome_razao: clienteBusca.trim() });
+        }
       }
 
       const statusNormalizado = normalizarStatusCheckout(status);
@@ -265,61 +489,51 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           ? 'Orçamento'
           : statusNormalizado;
 
+      const alvoCheckout = statusSeguro === 'Em Produção' ? 'Em Produção' : 'Entregue';
+      setStatusAlvoCheckout(alvoCheckout);
+
+      const statusAnterior = pedidoSelecionado?.status || vendaGerada?.status;
+      const anteriorEfetivado = isStatusEfetivado(statusAnterior);
+
+      // No checkout, nunca efetiva para 'Entregue' antes da confirmação do pagamento
+      // (a menos que o pedido já estivesse efetivado anteriormente).
       const statusFinal =
         acao === 'checkout'
-          ? (statusSeguro === 'Em Produção' ? 'Em Produção' : 'Entregue')
+          ? (anteriorEfetivado ? statusAnterior : (statusAnterior && !isStatusEfetivado(statusAnterior) ? statusAnterior : 'Orçamento'))
           : statusSeguro;
 
-      if (statusFinal !== status) {
-        setStatus(statusFinal);
-      }
-
-      const resumoServicos = itensPedido.map(i => `${i.qtd}x ${i.descricao}`).join(' | ');
+      const resumoServicos = itensPedido.map((i) => `${i.qtd}x ${i.descricao}`).join(' | ');
 
       const dadosPedido = {
         user_id: user.id,
         cliente_id: clienteId,
         valor_total: totalCarrinho,
-        desconto: isNaN(valorDesconto) ? 0 : valorDesconto,
+        desconto: valorDesconto,
         condicao_pagamento: condicaoPagamento,
         status: statusFinal,
         vendedor: vendedor,
         observacoes: observacoes,
-        data: dataPedido,
+        data: dataPedido || dataLocalISO(),
         servico: resumoServicos,
         metodo_entrega: metodoEntrega,
-        endereco_entrega: metodoEntrega !== 'Balcão' ? enderecoEntrega : null
+        endereco_entrega: metodoEntrega !== 'Balcão' ? enderecoEntrega : null,
       };
 
-      const currentId = vendaGerada?.id || pedidoSelecionado?.id;
       let vendaSalva;
+      let itensAntigosParaEstorno = [];
 
       if (currentId) {
-        const statusAnterior = pedidoSelecionado?.status || vendaGerada?.status;
-        if (isStatusEfetivado(statusAnterior)) {
-          const { data: itensAntigos } = await supabase
+        if (anteriorEfetivado) {
+          const { data: itensAntigos, error: erroItensAntigos } = await supabase
             .from('itens_venda')
-            .select('id, produto_id, quantidade')
+            .select('id, produto_id, quantidade, produtos(categoria)')
             .eq('venda_id', currentId);
 
-          if (itensAntigos?.length > 0) {
-            for (const antigo of itensAntigos) {
-              if (!antigo.produto_id || Number(antigo.quantidade || 0) <= 0) continue;
-              const { error: erroEstorno } = await supabase.rpc('registrar_evento_estoque', {
-                p_produto_id: antigo.produto_id,
-                p_delta: Math.abs(Number(antigo.quantidade)),
-                p_origem_tipo: 'ESTORNO_VENDA',
-                p_origem_id: String(currentId),
-                p_deposito_id: null,
-                p_idempotency_key: `venda:${currentId}:prod:${antigo.produto_id}:item:${antigo.id}:estorno_edicao`,
-                p_observacao: `Estorno por edição do pedido ${formatarNumeroPedido(pedidoSelecionado || vendaGerada)}`
-              });
-              if (erroEstorno) {
-                alert(`Erro ao estornar estoque anterior: ${erroEstorno.message}`);
-                return;
-              }
-            }
+          if (erroItensAntigos) {
+            alert(`Erro ao consultar itens anteriores: ${erroItensAntigos.message}`);
+            return;
           }
+          itensAntigosParaEstorno = itensAntigos || [];
         }
 
         const { data, error } = await supabase
@@ -333,7 +547,36 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           return;
         }
         vendaSalva = data;
-        await supabase.from('itens_venda').delete().eq('venda_id', currentId);
+
+        if (anteriorEfetivado && itensAntigosParaEstorno.length > 0) {
+          for (const antigo of itensAntigosParaEstorno) {
+            if (!antigo.produto_id || Number(antigo.quantidade || 0) <= 0) continue;
+            if (isCategoriaServico(antigo.produtos?.categoria)) continue;
+            const { error: erroEstorno } = await supabase.rpc('registrar_evento_estoque', {
+              p_produto_id: antigo.produto_id,
+              p_delta: Math.abs(Number(antigo.quantidade)),
+              p_origem_tipo: 'ESTORNO_VENDA',
+              p_origem_id: String(currentId),
+              p_deposito_id: null,
+              p_idempotency_key: `venda:${currentId}:prod:${antigo.produto_id}:item:${antigo.id}:estorno_edicao`,
+              p_observacao: `Estorno por edição do pedido ${formatarNumeroPedido(pedidoSelecionado || vendaGerada)}`,
+            });
+            if (erroEstorno && !String(erroEstorno.message || '').toLowerCase().includes('duplicate')) {
+              alert(`Erro ao estornar estoque anterior: ${erroEstorno.message}`);
+              return;
+            }
+          }
+        }
+
+        const { error: erroDeleteItens } = await supabase
+          .from('itens_venda')
+          .delete()
+          .eq('venda_id', currentId);
+
+        if (erroDeleteItens) {
+          alert(`Erro ao atualizar itens anteriores da venda: ${erroDeleteItens.message}`);
+          return;
+        }
       } else {
         const { data, error } = await supabase
           .from('vendas')
@@ -349,62 +592,46 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
       setVendaGerada(vendaSalva);
 
-      const deveBaixarEstoque = isStatusEfetivado(statusFinal);
-
       if (itensPedido.length > 0) {
-        const payloadItens = itensPedido.map(item => ({
+        const payloadItens = itensPedido.map((item) => ({
           venda_id: vendaSalva.id,
           produto_id: item.produto_id || null,
           descricao: item.descricao,
           quantidade: item.qtd,
           preco_unitario: item.precoUnitario,
-          user_id: user.id
+          user_id: user.id,
         }));
 
-        const { data: itensInseridos, error: erroItens } = await supabase
+        const { error: erroItens } = await supabase
           .from('itens_venda')
-          .insert(payloadItens)
-          .select('id, produto_id, quantidade');
+          .insert(payloadItens);
 
         if (erroItens) {
           alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
           return;
         }
 
-        if (deveBaixarEstoque && itensInseridos?.length > 0) {
-          for (const itemSalvo of itensInseridos) {
-            if (!itemSalvo.produto_id || Number(itemSalvo.quantidade || 0) <= 0) continue;
-            const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
-              p_produto_id: itemSalvo.produto_id,
-              p_delta: -Math.abs(Number(itemSalvo.quantidade)),
-              p_origem_tipo: 'VENDA',
-              p_origem_id: String(vendaSalva.id),
-              p_deposito_id: null,
-              p_idempotency_key: `venda:${vendaSalva.id}:item:${itemSalvo.id}:baixa`,
-              p_observacao: `Saída referente à efetivação do pedido ${formatarNumeroPedido(vendaSalva)}`
-            });
-
-            if (erroLedger) {
-              alert(`Erro ao dar baixa no estoque: ${erroLedger.message}`);
-              return;
-            }
-          }
+        if (isStatusEfetivado(statusFinal)) {
+          await aplicarEfetivacaoEstoque(vendaSalva.id);
         }
       }
 
       if (gerarOSVinculada) {
-        const { data: osExistente } = await supabase
+        const { data: osExistentes } = await supabase
           .from('producao')
-          .select('id')
-          .eq('venda_id', vendaSalva.id)
-          .limit(1);
+          .select('id, status')
+          .eq('venda_id', vendaSalva.id);
 
-        if (!osExistente || osExistente.length === 0) {
+        const osAtiva = (osExistentes || []).find(
+          (o) => String(o.status || '').trim().toLowerCase() !== 'cancelada'
+        );
+
+        if (!osAtiva) {
           const novaOS = {
             user_id: user.id,
             venda_id: vendaSalva.id,
             tipo_op: 'Cliente',
-            data_abertura: dataHoje,
+            data_abertura: dataLocalISO(),
             data_conclusao: osPrazo || null,
             solicitante_nome: clienteBusca,
             descricao_solicitacao: osDescricao || resumoServicos,
@@ -413,11 +640,14 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
             status: 'Pendente',
             observacoes: observacoes,
             tipo_assinatura: 'manual',
-            materiais_utilizados: '[]'
+            materiais_utilizados: '[]',
           };
 
           const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
-          if (errorOS) console.error("Aviso: Falha ao gerar a O.S vinculada.", errorOS);
+          if (errorOS) {
+            console.error('Aviso: Falha ao gerar a O.S vinculada.', errorOS);
+            alert(`Pedido salvo, mas houve erro ao gerar a O.S vinculada: ${errorOS.message}`);
+          }
         }
       }
 
@@ -427,6 +657,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         propOnSuccess && propOnSuccess();
         propOnClose();
       }
+    } catch (err) {
+      alert(`Erro ao finalizar pedido: ${err.message}`);
     } finally {
       salvandoRef.current = false;
       setIsSaving(false);
@@ -437,8 +669,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
   return (
     <>
-      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9990] flex items-center justify-center p-4 sm:p-6" onClick={fecharSugestoes}>
-        <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in" onClick={e => e.stopPropagation()}>
+      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[9995] flex items-center justify-center p-4 sm:p-6" onClick={fecharSugestoes}>
+        <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden animate-fade-in" onClick={(e) => e.stopPropagation()}>
 
           <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-white shrink-0">
             <h3 className="text-xl font-bold text-[#0F4C81]">
@@ -469,7 +701,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
 
                     {showSugestoesProduto && produtosSugeridos.length > 0 && (
                       <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
-                        {produtosSugeridos.map(p => (
+                        {produtosSugeridos.map((p) => (
                           <div key={p.id} onClick={() => selecionarProduto(p)} className="px-4 py-2.5 hover:bg-slate-50 cursor-pointer border-b border-slate-50 flex justify-between items-center">
                             <div>
                               <div className="font-bold text-slate-800 text-sm">{p.nome}</div>
@@ -552,7 +784,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                           <input type="text" value={clienteBusca} onChange={(e) => buscarClientes(e.target.value)} className="w-full px-4 py-3 border border-slate-200 rounded-lg focus:outline-none focus:border-[#1B9C85] font-medium text-slate-800" placeholder="Ex: Gráfica Digital Ltda" />
                           {showSugestoes && clientesSugeridos.length > 0 && (
                             <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
-                              {clientesSugeridos.map(c => (
+                              {clientesSugeridos.map((c) => (
                                 <div key={c.id} onClick={() => selecionarCliente(c)} className="px-4 py-3 hover:bg-slate-50 cursor-pointer border-b border-slate-50 flex flex-col gap-1">
                                   <span className="text-sm font-bold text-slate-800">{c.nome_razao}</span>
                                   <span className="text-xs text-slate-500">{c.telefone || 'Sem telefone'}</span>
@@ -672,6 +904,26 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                         </select>
                       </div>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Data do Pedido</label>
+                        <input
+                          type="date"
+                          value={dataPedido}
+                          onChange={(e) => setDataPedido(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Vendedor</label>
+                        <input
+                          type="text"
+                          value={vendedor}
+                          onChange={(e) => setVendedor(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+                        />
+                      </div>
+                    </div>
                     <div>
                       <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Notas do Pedido</label>
                       <textarea value={observacoes} onChange={(e) => setObservacoes(e.target.value)} className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81] custom-scrollbar" rows="3" placeholder="Informações extras..."></textarea>
@@ -698,25 +950,37 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                     </div>
 
                     <div className="mt-8 space-y-3">
-                      {status === 'Orçamento' ? (
+                      {status === 'Orçamento' || jaPossuiCobranca ? (
                         <button
                           type="button"
                           disabled={isSaving}
                           onClick={() => handleFinalizar('salvar')}
                           className="w-full py-3.5 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-white rounded-lg font-bold transition-colors"
                         >
-                          {isSaving ? 'Salvando...' : 'Apenas Salvar Pedido'}
+                          {isSaving ? 'Salvando...' : jaPossuiCobranca ? 'Salvar Alterações do Pedido' : 'Apenas Salvar Pedido'}
                         </button>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => handleFinalizar('checkout')}
-                          className="w-full py-3.5 bg-[#1B9C85] hover:bg-[#15806c] disabled:opacity-50 text-white rounded-lg font-bold shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-2"
-                        >
-                          {isSaving ? 'Processando...' : 'Finalizar e Cobrar Agora'}
-                          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => handleFinalizar('checkout')}
+                            className="w-full py-3.5 bg-[#1B9C85] hover:bg-[#15806c] disabled:opacity-50 text-white rounded-lg font-bold shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-2"
+                          >
+                            {isSaving ? 'Processando...' : 'Finalizar e Cobrar Agora'}
+                            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
+                          </button>
+                          {(vendaGerada?.id || pedidoSelecionado?.id) && (
+                            <button
+                              type="button"
+                              disabled={isSaving}
+                              onClick={() => handleFinalizar('salvar')}
+                              className="w-full py-2.5 bg-slate-700 hover:bg-slate-600 disabled:opacity-50 text-slate-200 rounded-lg text-sm font-semibold transition-colors"
+                            >
+                              {isSaving ? 'Salvando...' : 'Salvar sem Cobrar Agora'}
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -749,13 +1013,15 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
               cliente: clienteBusca,
               valor: totalCarrinho,
               descricao: `Pedido ${formatarNumeroPedido(vendaGerada)}`,
-              condicao_pagamento: condicaoPagamento
+              condicao_pagamento: condicaoPagamento,
+              permitirValorZero: true,
+              bloquearTipo: true,
+              centro_custo: 'Vendas',
             }}
             onClose={() => {
               setShowCheckout(false);
-              propOnClose();
-              propOnSuccess && propOnSuccess();
             }}
+            onSuccess={confirmarCheckoutPosPagamento}
           />
         )}
       </div>

@@ -1,7 +1,7 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
+import { cancelarOrdensVinculadasVenda } from "@/modules/vendas/utils/cancelamentoVendaOS";
 
 // Ícones
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -25,44 +25,52 @@ const parseValorNumerico = (valor) => {
     return Number.isFinite(valor) ? valor : 0;
   }
   if (typeof valor === 'string') {
-    const limpo = valor
-      .replace(/R\$/gi, '')
-      .replace(/\s+/g, '')
-      .replace(/\./g, '')
-      .replace(',', '.')
-      .trim();
+    const limpo = valor.replace(/R\$/gi, '').replace(/\s+/g, '').trim();
+    if (!limpo) return 0;
+    if (limpo.includes(',')) {
+      const num = Number(limpo.replace(/\./g, '').replace(',', '.'));
+      return Number.isFinite(num) ? num : 0;
+    }
+    if (/^\d{1,3}(\.\d{3})+$/.test(limpo)) {
+      const num = Number(limpo.replace(/\./g, ''));
+      return Number.isFinite(num) ? num : 0;
+    }
     const num = Number(limpo);
     return Number.isFinite(num) ? num : 0;
   }
   return 0;
 };
 
-const parseMateriais = (raw) => {
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string' && raw.trim()) {
-    try {
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-  return [];
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || '').trim().toLowerCase();
+  return norm === 'serviço' || norm === 'servico';
 };
 
 const normalizarStatus = (status) =>
   (status || '').toString().trim().toLowerCase();
+
+const isStatusCancelado = (status) => {
+  const st = normalizarStatus(status);
+  return st === 'cancelada' || st === 'cancelado';
+};
 
 const isStatusEfetivado = (status) => {
   const st = normalizarStatus(status);
   return st === 'entregue' || st === 'concluído' || st === 'concluido';
 };
 
+const isStatusEmProducao = (status) => {
+  const st = normalizarStatus(status);
+  return st === 'em produção' || st === 'em producao' || st === 'em andamento' || st === 'aguardando aprovação' || st === 'aguardando aprovacao' || st === 'pronto';
+};
+
 const obterStatusEfetivo = (pedido) => pedido?.status || 'Orçamento';
 
 const getStatusBadgeClasses = (statusEfetivo) => {
-  if (statusEfetivo === 'Orçamento') return 'bg-slate-100 text-slate-600 border-slate-200';
-  if (statusEfetivo === 'Em Produção' || statusEfetivo === 'Aguardando Aprovação' || statusEfetivo === 'Pronto') {
+  if (normalizarStatus(statusEfetivo) === 'orçamento' || normalizarStatus(statusEfetivo) === 'orcamento') {
+    return 'bg-slate-100 text-slate-600 border-slate-200';
+  }
+  if (isStatusEmProducao(statusEfetivo)) {
     return 'bg-indigo-100 text-indigo-700 border-indigo-200';
   }
   if (isStatusEfetivado(statusEfetivo)) return 'bg-green-100 text-green-700 border-green-200';
@@ -77,39 +85,47 @@ export default function Vendas() {
   const [pedidos, setPedidos] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [filtroStatus, setFiltroStatus] = useState('todos'); // 'todos' | 'Orçamento' | 'Em Produção' | 'Entregue'
   const syncTimeoutRef = useRef(null);
 
   const fetchPedidos = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
+    try {
+      const [{ data, error }, { data: osData, error: erroOs }] = await Promise.all([
+        supabase
+          .from('vendas')
+          .select('*, clientes(nome_razao, telefone)')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('producao')
+          .select('venda_id, status')
+          .not('venda_id', 'is', null)
+      ]);
 
-    const [{ data, error }, { data: osData, error: erroOs }] = await Promise.all([
-      supabase
-        .from('vendas')
-        .select('*, clientes(nome_razao)')
-        .neq('status', 'Cancelada')
-        .neq('status', 'CANCELADA')
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('producao')
-        .select('venda_id')
-        .not('venda_id', 'is', null)
-    ]);
-
-    if (error) {
-      console.error('Erro ao buscar pedidos:', error);
-    } else {
-      if (erroOs) {
-        console.error('Erro ao buscar vínculos de O.S:', erroOs);
+      if (error) {
+        console.error('Erro ao buscar pedidos:', error);
+      } else {
+        if (erroOs) {
+          console.error('Erro ao buscar vínculos de O.S:', erroOs);
+        }
+        const vendasComOs = new Set(
+          (osData || [])
+            .filter((row) => normalizarStatus(row.status) !== 'cancelada')
+            .map((row) => String(row.venda_id))
+        );
+        const enriquecidos = (data || [])
+          .filter((pedido) => !isStatusCancelado(pedido.status))
+          .map((pedido) => ({
+            ...pedido,
+            tem_os: vendasComOs.has(String(pedido.id)),
+          }));
+        setPedidos(enriquecidos);
       }
-      const vendasComOs = new Set((osData || []).map((row) => String(row.venda_id)));
-      const enriquecidos = (data || []).map((pedido) => ({
-        ...pedido,
-        tem_os: vendasComOs.has(String(pedido.id)),
-      }));
-      setPedidos(enriquecidos);
+    } catch (err) {
+      console.error('Erro inesperado ao carregar pedidos:', err);
+    } finally {
+      if (!silencioso) setIsLoading(false);
     }
-
-    if (!silencioso) setIsLoading(false);
   }, []);
 
   const agendarSincronizacao = useCallback(() => {
@@ -151,7 +167,7 @@ export default function Vendas() {
   const estornarItensVendaNoLedger = async (vendaId, motivoTexto) => {
     const { data: itens, error: erroItens } = await supabase
       .from('itens_venda')
-      .select('id, produto_id, quantidade')
+      .select('id, produto_id, quantidade, produtos(categoria)')
       .eq('venda_id', vendaId);
 
     if (erroItens) {
@@ -162,6 +178,7 @@ export default function Vendas() {
 
     for (const item of itens) {
       if (!item.produto_id) continue;
+      if (isCategoriaServico(item.produtos?.categoria)) continue;
       const qtd = Number(item.quantidade || 0);
       if (qtd <= 0) continue;
 
@@ -175,52 +192,8 @@ export default function Vendas() {
         p_observacao: motivoTexto || `Estorno por cancelamento da venda #${vendaId}`,
       });
 
-      if (erroLedger) {
+      if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
         throw new Error(erroLedger.message);
-      }
-    }
-  };
-
-  // --- PASSO 3/4: CANCELAMENTO DE O.S. VINCULADA + ESTORNO DE MATERIAIS ---
-  const cancelarOrdensVinculadasVenda = async (vendaId) => {
-    const { data: ordens, error: erroBusca } = await supabase
-      .from('producao')
-      .select('id, status, materiais_utilizados')
-      .eq('venda_id', vendaId);
-
-    if (erroBusca) {
-      throw new Error(`Erro ao buscar O.S vinculadas: ${erroBusca.message}`);
-    }
-
-    const ativas = (ordens || []).filter((os) => os.status !== 'Cancelada');
-    for (const os of ativas) {
-      const materiais = parseMateriais(os.materiais_utilizados).filter(
-        (item) => item?.produto_id && Number(item?.qtd) > 0
-      );
-
-      for (const item of materiais) {
-        const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
-          p_produto_id: item.produto_id,
-          p_delta: Math.abs(Number(item.qtd)),
-          p_origem_tipo: 'ESTORNO_PRODUCAO',
-          p_origem_id: String(os.id),
-          p_deposito_id: null,
-          p_idempotency_key: `os:${os.id}:item:${item.id}:estorno`,
-          p_observacao: `Estorno por cancelamento da venda #${vendaId} (O.S #${os.id})`,
-        });
-
-        if (erroLedger) {
-          throw new Error(`Erro ao estornar material da O.S #${os.id}: ${erroLedger.message}`);
-        }
-      }
-
-      const { error: erroUpdate } = await supabase
-        .from('producao')
-        .update({ status: 'Cancelada' })
-        .eq('id', os.id);
-
-      if (erroUpdate) {
-        throw new Error(`Erro ao cancelar O.S #${os.id}: ${erroUpdate.message}`);
       }
     }
   };
@@ -255,8 +228,7 @@ export default function Vendas() {
   };
 
   const apagarPedido = async (id) => {
-    const pedidoAtual = pedidos.find(p => p.id === id);
-    const statusAnterior = pedidoAtual ? obterStatusEfetivo(pedidoAtual) : pedidoAtual?.status;
+    const pedidoAtual = pedidos.find((p) => p.id === id);
 
     const confirmacao = window.confirm(
       "Deseja realmente CANCELAR esta venda?\n\n" +
@@ -273,10 +245,27 @@ export default function Vendas() {
       "• Clique em Cancelar se preferir tratar o financeiro manualmente."
     );
 
-    setPedidos(prev => prev.filter(p => p.id !== id));
+    setPedidos((prev) => prev.filter((p) => p.id !== id));
 
     try {
-      if (isStatusEfetivado(statusAnterior)) {
+      // Consulta status atual no banco para evitar estado local obsoleto
+      const { data: vendaBanco, error: erroBuscaVenda } = await supabase
+        .from('vendas')
+        .select('id, status')
+        .eq('id', id)
+        .single();
+
+      if (erroBuscaVenda) {
+        throw new Error(`Erro ao consultar venda: ${erroBuscaVenda.message}`);
+      }
+
+      const statusBanco = vendaBanco?.status || pedidoAtual?.status;
+      if (isStatusCancelado(statusBanco)) {
+        fetchPedidos({ silencioso: true });
+        return;
+      }
+
+      if (isStatusEfetivado(statusBanco)) {
         await estornarItensVendaNoLedger(id, `Estorno por cancelamento da venda #${id}`);
       }
 
@@ -318,8 +307,20 @@ export default function Vendas() {
     setMenuAbertoId(menuAbertoId === id ? null : id);
   };
 
-  const pedidosFiltrados = pedidos.filter(p => {
+  const pedidosFiltrados = pedidos.filter((p) => {
+    const stEfetivo = obterStatusEfetivo(p);
+    if (filtroStatus === 'Orçamento' && normalizarStatus(stEfetivo) !== 'orçamento' && normalizarStatus(stEfetivo) !== 'orcamento') {
+      return false;
+    }
+    if (filtroStatus === 'Em Produção' && !isStatusEmProducao(stEfetivo)) {
+      return false;
+    }
+    if (filtroStatus === 'Entregue' && !isStatusEfetivado(stEfetivo)) {
+      return false;
+    }
+
     const termo = searchTerm.toLowerCase();
+    if (!termo) return true;
     const termoLimpo = termo.replace(/^#/, '');
     const nomeCliente = (p.clientes?.nome_razao || p.cliente || '').toLowerCase();
     const descServico = (p.servico || p.descricao || '').toLowerCase();
@@ -334,10 +335,7 @@ export default function Vendas() {
            descServico.includes(termo);
   });
 
-  const totalEmProducao = pedidos.filter(p => {
-    const st = obterStatusEfetivo(p);
-    return st === 'Em Produção' || st === 'Aguardando Aprovação' || st === 'Pronto';
-  }).length;
+  const totalEmProducao = pedidos.filter((p) => isStatusEmProducao(obterStatusEfetivo(p))).length;
 
   const totalOrcamentosAbertos = pedidos
     .filter(p => obterStatusEfetivo(p) === 'Orçamento')
@@ -403,9 +401,27 @@ export default function Vendas() {
               className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm"
             />
           </div>
-          <button type="button" className="w-full md:w-auto flex items-center justify-center gap-2 px-4 py-2 border border-slate-200 text-slate-600 rounded-lg hover:bg-slate-50 text-sm font-medium transition-colors">
-            <FilterIcon /> Filtros
-          </button>
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg w-full md:w-auto">
+            {[
+              { id: 'todos', label: 'Todos' },
+              { id: 'Orçamento', label: 'Orçamentos' },
+              { id: 'Em Produção', label: 'Em Produção' },
+              { id: 'Entregue', label: 'Entregues' },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFiltroStatus(item.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  filtroStatus === item.id
+                    ? 'bg-white text-[#0F4C81] shadow-sm'
+                    : 'text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="bg-white rounded-xl shadow-sm border border-slate-100 overflow-visible">
@@ -444,7 +460,7 @@ export default function Vendas() {
                           </button>
                         </td>
                         <td className="px-6 py-4 text-xs">
-                          {pedido.data ? new Date(pedido.data).toLocaleDateString('pt-BR') : '---'}
+                          {pedido.data ? new Date(`${String(pedido.data).slice(0, 10)}T00:00:00`).toLocaleDateString('pt-BR') : '---'}
                         </td>
                         <td className="px-6 py-4 font-medium text-slate-800">
                           {pedido.clientes?.nome_razao || pedido.cliente || 'Sem Nome'}
@@ -513,7 +529,10 @@ export default function Vendas() {
 
       <ModalPedidoVenda
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={() => {
+          setIsModalOpen(false);
+          setPedidoSelecionado(null);
+        }}
         onSuccess={handlePedidoSalvo}
         pedidoSelecionado={pedidoSelecionado}
       />

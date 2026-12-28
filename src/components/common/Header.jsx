@@ -10,7 +10,7 @@ export default function Header({ setMobileOpen }) {
   const [showPDV, setShowPDV] = useState(false);
   const location = useLocation();
   
-  const activeRoute = location.pathname.substring(1) || 'dashboard';
+  const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
 
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 60000);
@@ -19,17 +19,18 @@ export default function Header({ setMobileOpen }) {
 
   useEffect(() => {
     const handleGlobalKeyDown = (e) => {
-      if (e.key === 'F12') {
+      if (e.key === 'F12' && !showPDV) {
         e.preventDefault();
         setShowPDV(true);
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, []);
+  }, [showPDV]);
 
   const titulos = {
     dashboard: 'Dashboard Geral',
+    agenda: 'Agenda e Entregas',
     financeiro: 'Financeiro',
     producao: 'Controle de Produção',
     vendas: 'Gestão de Vendas',

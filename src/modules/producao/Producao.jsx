@@ -1,9 +1,15 @@
-"use client";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovaOS from "@/modules/producao/components/ModalNovaOS";
 import ImprimirOS from "@/modules/producao/components/ImprimirOS";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
+
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || "").trim().toLowerCase();
+  return norm === "serviço" || norm === "servico";
+};
+
+const dataLocalISO = () => new Date().toLocaleDateString("en-CA");
 
 // --- Ícones ---
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -109,17 +115,44 @@ export default function Producao() {
     const materiais = parseMateriais(os.materiais_utilizados).filter(
       (i) => i.produto_id && Number(i.qtd) > 0
     );
-    for (const item of materiais) {
+    for (let idx = 0; idx < materiais.length; idx += 1) {
+      const item = materiais[idx];
+      const itemKey = item.id ?? `${item.produto_id}_${idx}`;
       const { error } = await supabase.rpc('registrar_evento_estoque', {
         p_produto_id: item.produto_id,
         p_delta: Math.abs(Number(item.qtd)),
         p_origem_tipo: 'ESTORNO_PRODUCAO',
         p_origem_id: String(os.id),
         p_deposito_id: null,
-        p_idempotency_key: `os:${os.id}:item:${item.id}:estorno`,
+        p_idempotency_key: `os:${os.id}:item:${itemKey}:estorno`,
         p_observacao: `Estorno por cancelamento da O.S #${os.id}`,
       });
-      if (error) throw new Error(error.message);
+      if (error && !String(error.message || '').toLowerCase().includes('duplicate')) {
+        throw new Error(error.message);
+      }
+    }
+  };
+
+  const rebaixarMateriaisOS = async (os) => {
+    const materiais = parseMateriais(os.materiais_utilizados).filter(
+      (i) => i.produto_id && Number(i.qtd) > 0
+    );
+    const stamp = Date.now();
+    for (let idx = 0; idx < materiais.length; idx += 1) {
+      const item = materiais[idx];
+      const itemKey = item.id ?? `${item.produto_id}_${idx}`;
+      const { error } = await supabase.rpc('registrar_evento_estoque', {
+        p_produto_id: item.produto_id,
+        p_delta: -Math.abs(Number(item.qtd)),
+        p_origem_tipo: 'PRODUCAO',
+        p_origem_id: String(os.id),
+        p_deposito_id: null,
+        p_idempotency_key: `os:${os.id}:item:${itemKey}:consumo:reopen:${stamp}`,
+        p_observacao: `Consumo por reabertura da O.S #${os.id}`,
+      });
+      if (error && !String(error.message || '').toLowerCase().includes('duplicate')) {
+        throw new Error(error.message);
+      }
     }
   };
 
@@ -137,7 +170,7 @@ export default function Producao() {
 
     const { data: itens, error: erroItens } = await supabase
       .from('itens_venda')
-      .select('id, produto_id, quantidade')
+      .select('id, produto_id, quantidade, produtos(categoria)')
       .eq('venda_id', vendaId);
 
     if (erroItens) {
@@ -146,6 +179,7 @@ export default function Producao() {
 
     for (const item of itens || []) {
       if (!item.produto_id || Number(item.quantidade || 0) <= 0) continue;
+      if (isCategoriaServico(item.produtos?.categoria)) continue;
       const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
         p_produto_id: item.produto_id,
         p_delta: -Math.abs(Number(item.quantidade)),
@@ -155,14 +189,18 @@ export default function Producao() {
         p_idempotency_key: `venda:${vendaId}:item:${item.id}:baixa`,
         p_observacao: `Saída por entrega da O.S vinculada à venda #${vendaId}`,
       });
-      if (erroLedger) {
+      if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
         throw new Error(erroLedger.message);
       }
     }
   };
 
   const apagarOS = async (id) => {
-    const osAtual = ordens.find((o) => o.id === id);
+    const osAtual = ordens.find((o) => String(o.id) === String(id));
+    if (osAtual && String(osAtual.status || '').trim().toLowerCase() === 'cancelada') {
+      return;
+    }
+
     const confirmacao = window.confirm(
       "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para manter o histórico e estornar materiais do ledger quando aplicável."
     );
@@ -170,13 +208,10 @@ export default function Producao() {
 
     const anterior = ordens;
     setOrdens((prev) =>
-      prev.map((os) => (os.id === id ? { ...os, status: 'Cancelada' } : os))
+      prev.map((os) => (String(os.id) === String(id) ? { ...os, status: 'Cancelada' } : os))
     );
 
     try {
-      if (osAtual && osAtual.status !== 'Cancelada') {
-        await estornarMateriaisOS(osAtual);
-      }
       const { error } = await supabase
         .from('producao')
         .update({ status: 'Cancelada' })
@@ -185,25 +220,27 @@ export default function Producao() {
       if (error) {
         alert(`Erro ao cancelar O.S: ${error.message}`);
         setOrdens(anterior);
+        return;
+      }
+
+      if (osAtual && osAtual.status !== 'Cancelada') {
+        await estornarMateriaisOS(osAtual);
       }
     } catch (err) {
-      alert(`Erro ao estornar materiais: ${err.message}`);
-      setOrdens(anterior);
+      alert(`O.S cancelada, mas houve erro ao estornar materiais: ${err.message}`);
+      fetchOrdens({ silencioso: true });
     }
   };
 
   const atualizarStatus = async (id, novoStatus) => {
     const anterior = ordens;
-    const osAtual = ordens.find((o) => o.id === id);
+    const osAtual = ordens.find((o) => String(o.id) === String(id));
 
     setOrdens((prev) =>
-      prev.map((os) => (os.id === id ? { ...os, status: novoStatus } : os))
+      prev.map((os) => (String(os.id) === String(id) ? { ...os, status: novoStatus } : os))
     );
 
     try {
-      if (osAtual && osAtual.status !== 'Cancelada' && novoStatus === 'Cancelada') {
-        await estornarMateriaisOS(osAtual);
-      }
       const { error } = await supabase
         .from('producao')
         .update({ status: novoStatus })
@@ -215,12 +252,18 @@ export default function Producao() {
         return;
       }
 
+      if (osAtual && osAtual.status !== 'Cancelada' && novoStatus === 'Cancelada') {
+        await estornarMateriaisOS(osAtual);
+      } else if (osAtual && osAtual.status === 'Cancelada' && novoStatus !== 'Cancelada') {
+        await rebaixarMateriaisOS(osAtual);
+      }
+
       if (novoStatus === 'Entregue' && osAtual?.venda_id) {
         await sincronizarVendaComoEntregue(osAtual.venda_id);
       }
     } catch (err) {
       alert(`Erro na sincronização: ${err.message}`);
-      setOrdens(anterior);
+      fetchOrdens({ silencioso: true });
     }
   };
 
@@ -242,7 +285,7 @@ export default function Producao() {
   const isPrazoVencido = (os) => {
     if (!os?.data_conclusao) return false;
     if (os.status === 'Concluída' || os.status === 'Entregue' || os.status === 'Cancelada') return false;
-    const hojeIso = new Date().toISOString().slice(0, 10);
+    const hojeIso = dataLocalISO();
     return String(os.data_conclusao).slice(0, 10) < hojeIso;
   };
 
@@ -325,7 +368,7 @@ export default function Producao() {
         <div className="flex-1 grid grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#0F4C81]">
             <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total de O.S</h3>
-            <div className="text-2xl font-black text-slate-800">{ordens.length}</div>
+            <div className="text-2xl font-black text-slate-800">{ordensFiltradas.length}</div>
           </div>
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#3498db]">
             <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Em Andamento</h3>

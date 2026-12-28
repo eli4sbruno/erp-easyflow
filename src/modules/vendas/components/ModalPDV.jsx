@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { supabase } from "@/supabaseClient";
-import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
-import ImprimirReciboPDV from "./ImprimirReciboPDV";
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { supabase } from '@/supabaseClient';
+import ModalPagamento from '@/modules/financeiro/components/ModalPagamento';
+import ImprimirReciboPDV from './ImprimirReciboPDV';
 
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
@@ -10,11 +10,37 @@ const ChevronDownIcon = () => <svg className="w-4 h-4" fill="none" stroke="curre
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
+const parseMoedaInput = (raw) => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const texto = String(raw ?? '').trim().replace(/R\$/gi, '').replace(/\s+/g, '');
+  if (!texto) return 0;
+  if (texto.includes(',')) {
+    const num = Number(texto.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^\d{1,3}(\.\d{3})+$/.test(texto)) {
+    const num = Number(texto.replace(/\./g, ''));
+    return Number.isFinite(num) ? num : 0;
+  }
+  const num = Number(texto);
+  return Number.isFinite(num) ? num : 0;
+};
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const isCategoriaServico = (cat) => {
+  const norm = String(cat || '').trim().toLowerCase();
+  return norm === 'serviço' || norm === 'servico';
+};
+
+const dataLocalISO = () => new Date().toLocaleDateString('en-CA');
+
 export default function ModalPDV({ isOpen, onClose, onSuccess }) {
   const buscaInputRef = useRef(null);
   const pressTimeoutRef = useRef(null);
   const pressIntervalRef = useRef(null);
   const salvandoRef = useRef(false);
+  const buscaSeqRef = useRef(0);
 
   const [busca, setBusca] = useState('');
   const [sugestoes, setSugestoes] = useState([]);
@@ -33,16 +59,20 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
   const [reciboData, setReciboData] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  const subtotal = carrinho.reduce((acc, item) => acc + (item.quantidade * item.preco_venda), 0);
-  const desconto = Math.max(0, Number(descontoStr.toString().replace(/\./g, '').replace(',', '.')) || 0);
-  const total = Math.max(0, subtotal - desconto);
+  const subtotal = round2(
+    carrinho.reduce((acc, item) => acc + (Number(item.quantidade || 0) * Number(item.preco_venda || 0)), 0)
+  );
+  const desconto = round2(Math.min(subtotal, Math.max(0, parseMoedaInput(descontoStr))));
+  const total = round2(Math.max(0, subtotal - desconto));
 
-  const stopChanging = () => {
+  const stopChanging = useCallback(() => {
     if (pressTimeoutRef.current) clearTimeout(pressTimeoutRef.current);
     if (pressIntervalRef.current) clearInterval(pressIntervalRef.current);
-  };
+    pressTimeoutRef.current = null;
+    pressIntervalRef.current = null;
+  }, []);
 
-  const resetPDV = () => {
+  const resetPDV = useCallback(() => {
     stopChanging();
     salvandoRef.current = false;
     setIsSaving(false);
@@ -57,23 +87,45 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setObservacao('');
     setShowPagamento(false);
     setReciboData(null);
-  };
+  }, [stopChanging]);
 
-  const carregarClientes = async () => {
-    const { data, error } = await supabase
+  const carregarClientes = useCallback(async (termoBusca = '') => {
+    let query = supabase
       .from('clientes')
       .select('id, nome_razao')
+      .eq('ativo', true)
       .order('nome_razao', { ascending: true })
       .limit(100);
 
+    const limpo = termoBusca.trim();
+    if (limpo && limpo.toLowerCase() !== 'cliente balcão') {
+      query = query.ilike('nome_razao', `%${limpo}%`);
+    }
+
+    const { data, error } = await query;
     if (!error && data) {
       setClientesCadastrados(data);
     }
-  };
+  }, []);
+
+  const abrirPagamentoValidado = useCallback(() => {
+    if (carrinho.length === 0 || isSaving) return;
+
+    for (const item of carrinho) {
+      if (isCategoriaServico(item.categoria) || item.permitir_saldo_negativo) continue;
+      const saldoDisp = Number(item.quantidade_atual ?? 0);
+      if (Number(item.quantidade || 0) > saldoDisp) {
+        alert(`Estoque insuficiente para "${item.nome}". Disponível: ${saldoDisp} ${item.unidade_medida || 'un'}.`);
+        return;
+      }
+    }
+
+    setShowPagamento(true);
+  }, [carrinho, isSaving]);
 
   useEffect(() => {
     return () => stopChanging();
-  }, []);
+  }, [stopChanging]);
 
   useEffect(() => {
     if (isOpen) {
@@ -82,7 +134,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       carregarClientes();
       setTimeout(() => buscaInputRef.current?.focus(), 100);
     }
-  }, [isOpen]);
+  }, [isOpen, carregarClientes]);
 
   useEffect(() => {
     if (!isOpen || showPagamento || reciboData) return;
@@ -99,7 +151,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
           break;
         case 'F12':
           e.preventDefault();
-          if (carrinho.length > 0 && !isSaving) setShowPagamento(true);
+          abrirPagamentoValidado();
           break;
         case 'Escape':
           if (showClientesDropdown) {
@@ -107,7 +159,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             return;
           }
           if (carrinho.length > 0) {
-            if (window.confirm("Deseja cancelar a venda atual e limpar o carrinho?")) {
+            if (window.confirm('Deseja cancelar a venda atual e limpar o carrinho?')) {
               setCarrinho([]);
               setDescontoStr('');
               setBusca('');
@@ -127,7 +179,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, showPagamento, carrinho, reciboData, isSaving, showClientesDropdown]);
+  }, [isOpen, showPagamento, carrinho, reciboData, isSaving, showClientesDropdown, onClose, resetPDV, abrirPagamentoValidado]);
 
   const clientesFiltrados = clientesCadastrados.filter((c) => {
     const termo = (cliente || '').trim().toLowerCase();
@@ -140,6 +192,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setCliente(valor);
     setClienteId(null);
     setShowClientesDropdown(true);
+    carregarClientes(valor);
   };
 
   const selecionarClienteCadastrado = (cli) => {
@@ -154,19 +207,41 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     setShowClientesDropdown(false);
   };
 
-  const handleBuscaChange = async (e) => {
-    const termo = e.target.value;
-    setBusca(termo);
-
-    if (termo.trim().length >= 2) {
-      const { data } = await supabase
+  const buscarProdutosSeguros = async (termoLimpo, limite = 10) => {
+    const [resCodigo, resNome] = await Promise.all([
+      supabase
         .from('produtos')
         .select('*')
         .eq('ativo', true)
-        .or(`codigo_barras.eq.${termo.trim()},nome.ilike.%${termo.trim()}%`)
-        .limit(10);
+        .eq('codigo_barras', termoLimpo)
+        .limit(limite),
+      supabase
+        .from('produtos')
+        .select('*')
+        .eq('ativo', true)
+        .ilike('nome', `%${termoLimpo}%`)
+        .limit(limite),
+    ]);
 
-      setSugestoes(data || []);
+    if (resCodigo.error) console.error('Erro ao buscar por código de barras:', resCodigo.error);
+    if (resNome.error) console.error('Erro ao buscar por nome:', resNome.error);
+
+    const mapa = new Map();
+    for (const p of [...(resCodigo.data || []), ...(resNome.data || [])]) {
+      if (!mapa.has(p.id)) mapa.set(p.id, p);
+    }
+    return Array.from(mapa.values()).slice(0, limite);
+  };
+
+  const handleBuscaChange = async (e) => {
+    const termo = e.target.value;
+    setBusca(termo);
+    const seq = ++buscaSeqRef.current;
+
+    if (termo.trim().length >= 2) {
+      const encontrados = await buscarProdutosSeguros(termo.trim(), 10);
+      if (seq !== buscaSeqRef.current) return;
+      setSugestoes(encontrados);
       setShowSugestoes(true);
     } else {
       setSugestoes([]);
@@ -177,25 +252,17 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
   const handleBuscaKeyDown = async (e) => {
     if (e.key === 'Enter' && busca.trim() !== '') {
       e.preventDefault();
-
-      const termo = busca.trim();
-      const { data } = await supabase
-        .from('produtos')
-        .select('*')
-        .eq('ativo', true)
-        .or(`codigo_barras.eq.${termo},nome.ilike.%${termo}%`)
-        .limit(1)
-        .maybeSingle();
-
-      if (data) {
-        selecionarSugestao(data);
+      const encontrados = await buscarProdutosSeguros(busca.trim(), 1);
+      if (encontrados.length > 0) {
+        selecionarSugestao(encontrados[0]);
       } else {
-        alert("Produto não encontrado ou inativo!");
+        alert('Produto não encontrado ou inativo!');
       }
     }
   };
 
   const selecionarSugestao = (produto) => {
+    buscaSeqRef.current += 1;
     adicionarAoCarrinho(produto);
     setBusca('');
     setSugestoes([]);
@@ -204,30 +271,34 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
   };
 
   const adicionarAoCarrinho = (produto) => {
-    setCarrinho(prev => {
-      const existe = prev.find(item => item.id === produto.id);
+    const precoSeguro = Number(produto.preco_venda || 0);
+    setCarrinho((prev) => {
+      const existe = prev.find((item) => item.id === produto.id);
       if (existe) {
-        return prev.map(item => item.id === produto.id ? { ...item, quantidade: item.quantidade + 1 } : item);
+        return prev.map((item) => (item.id === produto.id ? { ...item, quantidade: item.quantidade + 1 } : item));
       }
-      return [...prev, { ...produto, quantidade: 1 }];
+      return [...prev, { ...produto, preco_venda: Number.isFinite(precoSeguro) ? precoSeguro : 0, quantidade: 1 }];
     });
   };
 
   const alterarQuantidade = (id, delta) => {
-    setCarrinho(prev => prev.map(item => {
-      if (item.id === id) {
-        const novaQtd = item.quantidade + delta;
-        return novaQtd > 0 ? { ...item, quantidade: novaQtd } : item;
-      }
-      return item;
-    }));
+    setCarrinho((prev) =>
+      prev.map((item) => {
+        if (item.id === id) {
+          const novaQtd = item.quantidade + delta;
+          return novaQtd > 0 ? { ...item, quantidade: novaQtd } : item;
+        }
+        return item;
+      })
+    );
   };
 
   const removerItem = (id) => {
-    setCarrinho(prev => prev.filter(item => item.id !== id));
+    setCarrinho((prev) => prev.filter((item) => item.id !== id));
   };
 
   const startChanging = (id, delta) => {
+    stopChanging();
     alterarQuantidade(id, delta);
 
     pressTimeoutRef.current = setTimeout(() => {
@@ -237,46 +308,33 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
     }, 400);
   };
 
-  const vincularTransacoesPDV = async (userId, vendaId, descricaoBase, dataHoje) => {
-    const { data: pendentes, error: erroBusca } = await supabase
-      .from('transacoes')
-      .select('id')
-      .eq('user_id', userId)
-      .is('venda_id', null)
-      .eq('data_vencimento', dataHoje)
-      .ilike('descricao', `${descricaoBase}%`)
-      .order('created_at', { ascending: false })
-      .limit(5);
-
-    if (erroBusca || !pendentes || pendentes.length === 0) return;
-
-    const ids = pendentes.map((t) => t.id);
-    const { error: erroUpdate } = await supabase
-      .from('transacoes')
-      .update({ venda_id: vendaId })
-      .in('id', ids);
-
-    if (erroUpdate) {
-      console.warn('Aviso ao vincular venda_id nas transações do PDV:', erroUpdate.message);
-    }
-  };
-
-  const confirmarVendaPDV = async () => {
+  const confirmarVendaPDV = async (transacoesCriadas = []) => {
     if (salvandoRef.current || isSaving || carrinho.length === 0) return;
     salvandoRef.current = true;
     setIsSaving(true);
 
+    const idsTransacoes = (transacoesCriadas || []).map((t) => t.id).filter(Boolean);
+
+    const estornarTransacoesOrfas = async () => {
+      if (idsTransacoes.length === 0) return;
+      await supabase
+        .from('transacoes')
+        .update({ status: 'Cancelado' })
+        .in('id', idsTransacoes);
+    };
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
-        alert("Erro: Sessão não encontrada. Faça login novamente.");
-        return;
+        await estornarTransacoesOrfas();
+        throw new Error('Sessão não encontrada. Faça login novamente.');
       }
 
-      const dataHoje = new Date().toISOString().split('T')[0];
-      const resumoServicos = carrinho.map(item => `${item.quantidade}x ${item.nome}`).join(' | ');
+      const dataHoje = dataLocalISO();
+      const resumoServicos = carrinho.map((item) => `${item.quantidade}x ${item.nome}`).join(' | ');
       const nomeClienteFinal = (cliente || '').trim() || 'Cliente Balcão';
-      const descricaoBasePDV = `Venda Rápida (PDV) - ${carrinho.reduce((acc, item) => acc + item.quantidade, 0)} Itens`;
 
       const dadosVenda = {
         user_id: user.id,
@@ -289,7 +347,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         observacoes: observacao || `Cliente: ${nomeClienteFinal}`,
         data: dataHoje,
         servico: resumoServicos,
-        metodo_entrega: 'Balcão'
+        metodo_entrega: 'Balcão',
       };
 
       const { data: vendaSalva, error: erroVenda } = await supabase
@@ -299,19 +357,28 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         .single();
 
       if (erroVenda) {
-        alert(`Erro ao registrar venda no PDV: ${erroVenda.message}`);
-        return;
+        await estornarTransacoesOrfas();
+        throw new Error(`Erro ao registrar venda no PDV: ${erroVenda.message}`);
       }
 
-      await vincularTransacoesPDV(user.id, vendaSalva.id, descricaoBasePDV, dataHoje);
+      if (idsTransacoes.length > 0) {
+        const { error: erroVinc } = await supabase
+          .from('transacoes')
+          .update({ venda_id: vendaSalva.id })
+          .in('id', idsTransacoes);
 
-      const payloadItens = carrinho.map(item => ({
+        if (erroVinc) {
+          console.warn('Aviso ao vincular venda_id nas transações do PDV:', erroVinc.message);
+        }
+      }
+
+      const payloadItens = carrinho.map((item) => ({
         venda_id: vendaSalva.id,
         produto_id: item.id || null,
         descricao: item.nome,
         quantidade: Number(item.quantidade),
-        preco_unitario: Number(item.preco_venda),
-        user_id: user.id
+        preco_unitario: Number(item.preco_venda || 0),
+        user_id: user.id,
       }));
 
       const { data: itensInseridos, error: erroItens } = await supabase
@@ -320,13 +387,16 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
         .select('id, produto_id, quantidade');
 
       if (erroItens) {
-        alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
-        return;
+        throw new Error(`Erro ao salvar itens da venda: ${erroItens.message}`);
       }
+
+      const mapaCarrinho = new Map(carrinho.map((c) => [String(c.id), c]));
 
       if (itensInseridos?.length > 0) {
         for (const itemSalvo of itensInseridos) {
           if (!itemSalvo.produto_id || Number(itemSalvo.quantidade || 0) <= 0) continue;
+          const prodOrig = mapaCarrinho.get(String(itemSalvo.produto_id));
+          if (isCategoriaServico(prodOrig?.categoria)) continue;
 
           const { error: erroLedger } = await supabase.rpc('registrar_evento_estoque', {
             p_produto_id: itemSalvo.produto_id,
@@ -335,24 +405,24 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             p_origem_id: String(vendaSalva.id),
             p_deposito_id: null,
             p_idempotency_key: `pdv:${vendaSalva.id}:item:${itemSalvo.id}:baixa`,
-            p_observacao: `Saída via PDV - Venda #${vendaSalva.id}`
+            p_observacao: `Saída via PDV - Venda #${vendaSalva.id}`,
           });
 
-          if (erroLedger) {
-            alert(`Erro ao dar baixa no estoque pelo Ledger: ${erroLedger.message}`);
-            return;
+          if (erroLedger && !String(erroLedger.message || '').toLowerCase().includes('duplicate')) {
+            throw new Error(`Erro ao dar baixa no estoque pelo Ledger: ${erroLedger.message}`);
           }
         }
       }
 
       setReciboData({
         venda_id: vendaSalva.id,
+        numero_pedido: vendaSalva.numero_pedido,
         cliente: nomeClienteFinal,
         itens: carrinho,
         subtotal: subtotal,
         desconto: desconto,
         total: total,
-        operador: 'Caixa'
+        operador: 'Caixa',
       });
       setShowPagamento(false);
     } finally {
@@ -360,6 +430,12 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       setIsSaving(false);
     }
   };
+
+  const handleFecharRecibo = useCallback(() => {
+    resetPDV();
+    onSuccess && onSuccess();
+    onClose();
+  }, [resetPDV, onSuccess, onClose]);
 
   if (!isOpen) return null;
 
@@ -415,7 +491,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
                 {showSugestoes && sugestoes.length > 0 && (
                   <div className="absolute top-full left-0 w-full mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl z-[100] max-h-64 overflow-y-auto divide-y divide-slate-100">
-                    {sugestoes.map(prod => (
+                    {sugestoes.map((prod) => (
                       <div
                         key={prod.id}
                         onClick={(e) => { e.stopPropagation(); selecionarSugestao(prod); }}
@@ -481,24 +557,22 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                               <div className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
                                 <button
                                   type="button"
-                                  onMouseDown={() => startChanging(item.id, -1)}
-                                  onMouseUp={stopChanging}
-                                  onMouseLeave={stopChanging}
-                                  onTouchStart={() => startChanging(item.id, -1)}
-                                  onTouchEnd={stopChanging}
-                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#0F4C81] font-bold transition-colors"
+                                  onPointerDown={(e) => { e.preventDefault(); startChanging(item.id, -1); }}
+                                  onPointerUp={stopChanging}
+                                  onPointerLeave={stopChanging}
+                                  onPointerCancel={stopChanging}
+                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#0F4C81] font-bold transition-colors touch-none"
                                 >
                                   -
                                 </button>
                                 <span className="w-8 text-center font-bold text-sm text-slate-800">{item.quantidade}</span>
                                 <button
                                   type="button"
-                                  onMouseDown={() => startChanging(item.id, 1)}
-                                  onMouseUp={stopChanging}
-                                  onMouseLeave={stopChanging}
-                                  onTouchStart={() => startChanging(item.id, 1)}
-                                  onTouchEnd={stopChanging}
-                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#1B9C85] font-bold transition-colors"
+                                  onPointerDown={(e) => { e.preventDefault(); startChanging(item.id, 1); }}
+                                  onPointerUp={stopChanging}
+                                  onPointerLeave={stopChanging}
+                                  onPointerCancel={stopChanging}
+                                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-600 hover:bg-white hover:text-[#1B9C85] font-bold transition-colors touch-none"
                                 >
                                   +
                                 </button>
@@ -604,7 +678,8 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                   <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Desconto [F4] (R$)</label>
                   <input
                     id="input-desconto"
-                    type="number"
+                    type="text"
+                    inputMode="decimal"
                     value={descontoStr}
                     onChange={(e) => setDescontoStr(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50/70 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 focus:bg-white focus:outline-none focus:border-[#1B9C85] focus:ring-2 focus:ring-[#1B9C85]/15 transition-all"
@@ -644,7 +719,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
 
                 <button
                   type="button"
-                  onClick={() => carrinho.length > 0 && !isSaving && setShowPagamento(true)}
+                  onClick={abrirPagamentoValidado}
                   disabled={carrinho.length === 0 || isSaving}
                   className="w-full mt-3 py-3.5 px-4 bg-[#1B9C85] hover:bg-[#15806c] disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl font-bold text-sm tracking-wide shadow-sm transition-all active:scale-[0.99] flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                 >
@@ -664,7 +739,10 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             cliente_id: clienteId,
             valor: total,
             descricao: `Venda Rápida (PDV) - ${carrinho.reduce((acc, item) => acc + item.quantidade, 0)} Itens`,
-            condicao_pagamento: 'avista'
+            condicao_pagamento: 'avista',
+            bloquearTipo: true,
+            centro_custo: 'Vendas',
+            permitirValorZero: true,
           }}
           onClose={() => setShowPagamento(false)}
           onSuccess={confirmarVendaPDV}
@@ -674,11 +752,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       {reciboData && (
         <ImprimirReciboPDV
           dadosRecibo={reciboData}
-          onClose={() => {
-            resetPDV();
-            onSuccess && onSuccess();
-            onClose();
-          }}
+          onClose={handleFecharRecibo}
         />
       )}
     </>

@@ -88,6 +88,7 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
   }, [isOpen, itemParaEditar]);
 
   const handleSalvarItem = async () => {
+    if (isSubmitting) return;
     const isServico = categoria === "Serviço";
 
     if (!nome.trim()) {
@@ -100,80 +101,131 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
       return;
     }
 
-    setIsSubmitting(true);
+    const custoNum = custoMedio !== "" ? parseFloat(custoMedio) : 0;
+    const precoNum = precoVenda !== "" ? parseFloat(precoVenda) : 0;
+    const estMinNum = isServico ? 0 : parseFloat(estoqueMinimo);
+    const estMaxNum = isServico || estoqueMaximo === "" ? null : parseFloat(estoqueMaximo);
+    const qtdInicial = !itemParaEditar && !isServico ? parseFloat(quantidade) : 0;
 
-    const payload = {
-      codigo_interno: codigoInterno.trim() || null,
-      sku: sku.trim() || null,
-      codigo_barras: isServico ? null : codigoBarras.trim() || null,
-      nome: nome.trim(),
-      descricao: descricao.trim() || null,
-      categoria,
-      subcategoria: subcategoria.trim() || null,
-      unidade_medida: isServico ? "UN" : unidade,
-      marca: isServico ? null : marca.trim() || null,
-      fornecedor_principal: isServico ? null : fornecedorPrincipal.trim() || null,
-      custo_medio: custoMedio !== "" ? parseFloat(custoMedio) : 0,
-      preco_venda: precoVenda !== "" ? parseFloat(precoVenda) : 0,
-      estoque_minimo: isServico ? 0 : parseFloat(estoqueMinimo) || 0,
-      estoque_maximo: isServico ? null : estoqueMaximo !== "" ? parseFloat(estoqueMaximo) : null,
-      localizacao: isServico ? null : localizacao.trim() || null,
-      ativo,
-    };
-
-    if (!itemParaEditar) {
-      payload.quantidade_atual = 0;
+    if (!Number.isFinite(custoNum) || custoNum < 0) {
+      alert("Informe um custo médio válido (maior ou igual a zero).");
+      return;
     }
-
-    let error, data;
-
-    if (itemParaEditar) {
-      const response = await supabase
-        .from("produtos")
-        .update(payload)
-        .eq("id", itemParaEditar.id)
-        .select()
-        .single();
-      error = response.error;
-      data = response.data;
-    } else {
-      const response = await supabase
-        .from("produtos")
-        .insert([payload])
-        .select()
-        .single();
-      error = response.error;
-      data = response.data;
-
-      // Registra saldo inicial diretamente no Ledger
-      const qtdInicial = parseFloat(quantidade);
-      if (!error && !isServico && qtdInicial > 0) {
-        const { error: ledgerError } = await supabase.rpc("registrar_evento_estoque", {
-          p_produto_id: data.id,
-          p_delta: Math.abs(qtdInicial),
-          p_origem_tipo: "AJUSTE_ENTRADA",
-          p_origem_id: null,
-          p_deposito_id: null,
-          p_idempotency_key: `saldo_inicial:${data.id}`,
-          p_observacao: "Saldo Inicial (Cadastro do Produto)",
-        });
-
-        if (ledgerError) {
-          console.error("Erro ao gravar saldo inicial no ledger:", ledgerError);
-        }
-      }
+    if (!Number.isFinite(precoNum) || precoNum < 0) {
+      alert("Informe um preço de venda válido (maior ou igual a zero).");
+      return;
     }
-
-    setIsSubmitting(false);
-
-    if (error) {
-      console.error("Erro ao salvar no Supabase:", error);
-      alert(`Falha ao salvar o item: ${error.message}`);
+    if (!isServico && (!Number.isFinite(estMinNum) || estMinNum < 0)) {
+      alert("Informe um estoque mínimo válido (maior ou igual a zero).");
+      return;
+    }
+    if (estMaxNum !== null && (!Number.isFinite(estMaxNum) || estMaxNum < 0)) {
+      alert("Informe um estoque máximo válido (maior ou igual a zero).");
+      return;
+    }
+    if (!itemParaEditar && !isServico && (!Number.isFinite(qtdInicial) || qtdInicial < 0)) {
+      alert("Informe uma quantidade inicial válida (maior ou igual a zero).");
       return;
     }
 
-    if (onSuccess) onSuccess(data);
-    onClose();
+    setIsSubmitting(true);
+
+    try {
+      const payload = {
+        codigo_interno: codigoInterno.trim() || null,
+        sku: sku.trim() || null,
+        codigo_barras: isServico ? null : codigoBarras.trim() || null,
+        nome: nome.trim(),
+        descricao: descricao.trim() || null,
+        categoria,
+        subcategoria: subcategoria.trim() || null,
+        unidade_medida: isServico ? "UN" : unidade,
+        marca: isServico ? null : marca.trim() || null,
+        fornecedor_principal: isServico ? null : fornecedorPrincipal.trim() || null,
+        custo_medio: custoNum,
+        preco_venda: precoNum,
+        estoque_minimo: estMinNum,
+        estoque_maximo: estMaxNum,
+        localizacao: isServico ? null : localizacao.trim() || null,
+        ativo,
+      };
+
+      if (!itemParaEditar) {
+        payload.quantidade_atual = 0;
+      }
+
+      let error, data;
+
+      if (itemParaEditar) {
+        // Se o item foi inativado pelo modal de edição e ainda tem saldo, zera no ledger
+        const estavaAtivo = itemParaEditar.ativo !== false;
+        const saldoAnterior = Number(itemParaEditar.quantidade_atual || 0);
+        if (estavaAtivo && ativo === false && !isServico && saldoAnterior !== 0) {
+          const { error: ledgerInatErr } = await supabase.rpc("registrar_evento_estoque", {
+            p_produto_id: itemParaEditar.id,
+            p_delta: -saldoAnterior,
+            p_origem_tipo: "INATIVACAO",
+            p_origem_id: null,
+            p_deposito_id: null,
+            p_idempotency_key: `inativacao:${itemParaEditar.id}:${Date.now()}`,
+            p_observacao: "Zeramento de estoque (Item Inativado na Edição)",
+          });
+          if (ledgerInatErr) {
+            alert(`Erro ao zerar estoque no ledger antes de inativar: ${ledgerInatErr.message}`);
+            return;
+          }
+        }
+
+        const response = await supabase
+          .from("produtos")
+          .update(payload)
+          .eq("id", itemParaEditar.id)
+          .select()
+          .single();
+        error = response.error;
+        data = response.data;
+      } else {
+        const response = await supabase
+          .from("produtos")
+          .insert([payload])
+          .select()
+          .single();
+        error = response.error;
+        data = response.data;
+
+        // Registra saldo inicial diretamente no Ledger
+        if (!error && !isServico && qtdInicial > 0) {
+          const { error: ledgerError } = await supabase.rpc("registrar_evento_estoque", {
+            p_produto_id: data.id,
+            p_delta: Math.abs(qtdInicial),
+            p_origem_tipo: "AJUSTE_ENTRADA",
+            p_origem_id: null,
+            p_deposito_id: null,
+            p_idempotency_key: `saldo_inicial:${data.id}`,
+            p_observacao: "Saldo Inicial (Cadastro do Produto)",
+          });
+
+          if (ledgerError) {
+            console.error("Erro ao gravar saldo inicial no ledger:", ledgerError);
+            alert(`Produto cadastrado, mas houve erro ao lançar o saldo inicial no estoque: ${ledgerError.message}`);
+          }
+        }
+      }
+
+      if (error) {
+        console.error("Erro ao salvar no Supabase:", error);
+        alert(`Falha ao salvar o item: ${error.message}`);
+        return;
+      }
+
+      if (onSuccess) onSuccess(data);
+      onClose();
+    } catch (err) {
+      console.error("Erro inesperado ao salvar item:", err);
+      alert(`Erro inesperado ao salvar item: ${err.message}`);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const isEdicao = !!itemParaEditar;
@@ -194,8 +246,9 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
           </div>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 font-bold text-xl"
+            className="text-slate-400 hover:text-slate-600 font-bold text-xl disabled:opacity-40"
           >
             &times;
           </button>

@@ -9,6 +9,15 @@ const formatMoeda = (v) =>
 const formatQtd = (v) =>
   Number(Number(v || 0).toFixed(3)).toLocaleString("pt-BR");
 
+const isVendaValidaParaRanking = (status) => {
+  const st = String(status || "").trim().toLowerCase();
+  if (!st) return false;
+  if (st.includes("cancel") || st.includes("orç") || st.includes("orc")) {
+    return false;
+  }
+  return true;
+};
+
 function BarChartEntradasSaidas({ dados }) {
   const maxValor = Math.max(
     1,
@@ -113,9 +122,10 @@ function LineChartEvolucaoValor({ pontos }) {
   });
 
   const polylinePoints = coords.map((c) => `${c.x},${c.y}`).join(" ");
-  const areaPoints = `${padX},${height - padY} ${polylinePoints} ${
-    coords[coords.length - 1].x
-  },${height - padY}`;
+  const areaPoints =
+    coords.length > 1
+      ? `${coords[0].x},${height - padY} ${polylinePoints} ${coords[coords.length - 1].x},${height - padY}`
+      : "";
 
   const ultimoValor = valores[valores.length - 1];
 
@@ -139,15 +149,17 @@ function LineChartEvolucaoValor({ pontos }) {
         viewBox={`0 0 ${width} ${height}`}
         className="w-full h-44 overflow-visible"
       >
-        <polygon points={areaPoints} fill="rgba(15, 76, 129, 0.10)" />
-        <polyline
-          fill="none"
-          stroke="#0F4C81"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={polylinePoints}
-        />
+        {areaPoints && <polygon points={areaPoints} fill="rgba(15, 76, 129, 0.10)" />}
+        {coords.length > 1 && (
+          <polyline
+            fill="none"
+            stroke="#0F4C81"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            points={polylinePoints}
+          />
+        )}
         {coords.map((c) => (
           <circle key={c.chave} cx={c.x} cy={c.y} r="3.5" fill="#1B9C85">
             <title>{`${c.label}: ${formatMoeda(c.valor)}`}</title>
@@ -157,7 +169,7 @@ function LineChartEvolucaoValor({ pontos }) {
 
       <div className="flex justify-between text-[11px] text-slate-400 mt-1">
         <span>{coords[0]?.label}</span>
-        <span>{coords[coords.length - 1]?.label}</span>
+        {coords.length > 1 && <span>{coords[coords.length - 1]?.label}</span>}
       </div>
     </div>
   );
@@ -204,7 +216,7 @@ function RankingBarList({ titulo, subtitulo, itens, corBarra, renderDetalhe }) {
   );
 }
 
-export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
+export default function GraficosEstoque({ produtos = [], todosProdutos, refreshKey = 0 }) {
   const [periodoDias, setPeriodoDias] = useState(30);
   const [loading, setLoading] = useState(true);
   const [seriesEntradasSaidas, setSeriesEntradasSaidas] = useState([]);
@@ -212,7 +224,7 @@ export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
   const [maisVendidos, setMaisVendidos] = useState([]);
   const [maiorMovimentacao, setMaiorMovimentacao] = useState([]);
 
-  const carregarDadosGraficos = useCallback(async () => {
+  const carregarDadosGraficos = useCallback(async (ativoRef) => {
     setLoading(true);
     try {
       const dataCorte = new Date();
@@ -225,23 +237,52 @@ export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
       ] = await Promise.all([
         supabase
           .from("estoque_ledger")
-          .select("produto_id, delta, created_at")
+          .select("produto_id, delta, custo_unitario, custo_total, created_at")
           .gte("created_at", isoCorte)
-          .order("created_at", { ascending: true }),
+          .order("created_at", { ascending: true })
+          .limit(5000),
         supabase
           .from("itens_venda")
-          .select("produto_id, descricao, quantidade, preco_unitario, created_at")
-          .gte("created_at", isoCorte),
+          .select("venda_id, produto_id, descricao, quantidade, preco_unitario, created_at")
+          .gte("created_at", isoCorte)
+          .limit(5000),
       ]);
+
+      if (!ativoRef.current) return;
 
       if (erroLedger) console.error("Erro ao buscar ledger para gráficos:", erroLedger);
       if (erroVendas) console.error("Erro ao buscar itens_venda para gráficos:", erroVendas);
 
+      // Busca status apenas das vendas referenciadas pelos itens do período (evita corte de 1.000 linhas)
+      const vendaIdsUnicos = Array.from(
+        new Set((itensVendaData || []).map((i) => i.venda_id).filter(Boolean))
+      );
+      const statusPorVenda = new Map();
+      const chunkSize = 200;
+      for (let i = 0; i < vendaIdsUnicos.length; i += chunkSize) {
+        const bloco = vendaIdsUnicos.slice(i, i + chunkSize);
+        const { data: vendasChunk, error: erroStatus } = await supabase
+          .from("vendas")
+          .select("id, status")
+          .in("id", bloco);
+        if (erroStatus) {
+          console.error("Erro ao buscar status de vendas para gráficos:", erroStatus);
+        } else {
+          for (const v of vendasChunk || []) {
+            statusPorVenda.set(String(v.id), v.status);
+          }
+        }
+      }
+
+      if (!ativoRef.current) return;
+
+      const listaCatalogo = todosProdutos && todosProdutos.length > 0 ? todosProdutos : produtos;
       const mapaProdutos = new Map(
-        (produtos || []).map((p) => [
+        (listaCatalogo || []).map((p) => [
           String(p.id),
           {
             nome: p.nome,
+            categoria: p.categoria,
             custoMedio: Number(p.custo_medio || 0),
             saldoAtual: Number(p.quantidade_atual || 0),
             unidade: p.unidade_medida || "un",
@@ -251,29 +292,41 @@ export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
 
       const porDia = new Map();
       const volumePorProduto = new Map();
-      let deltaTotalPeriodo = 0;
+      let variacaoValorTotalPeriodo = 0;
 
       for (const ev of ledgerData || []) {
         const dt = new Date(ev.created_at);
-        const chave = dt.toISOString().slice(0, 10);
+        const chave = dt.toLocaleDateString("en-CA");
         const label = dt.toLocaleDateString("pt-BR", {
           day: "2-digit",
           month: "2-digit",
         });
         const delta = Number(ev.delta || 0);
-        deltaTotalPeriodo += delta;
+        const prodId = String(ev.produto_id || "");
+        const infoProd = mapaProdutos.get(prodId);
+        const custoUnit =
+          Number(ev.custo_unitario) > 0
+            ? Number(ev.custo_unitario)
+            : infoProd?.custoMedio || 0;
+        const deltaValor =
+          Number(ev.custo_total) > 0
+            ? (delta >= 0 ? Number(ev.custo_total) : -Number(ev.custo_total))
+            : delta * custoUnit;
+
+        variacaoValorTotalPeriodo += deltaValor;
 
         const atualDia = porDia.get(chave) || {
           chave,
           label,
           entradas: 0,
           saidas: 0,
+          deltaValor: 0,
         };
         if (delta > 0) atualDia.entradas += delta;
         if (delta < 0) atualDia.saidas += Math.abs(delta);
+        atualDia.deltaValor += deltaValor;
         porDia.set(chave, atualDia);
 
-        const prodId = String(ev.produto_id || "");
         if (prodId) {
           volumePorProduto.set(
             prodId,
@@ -285,38 +338,28 @@ export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
       const diasOrdenados = Array.from(porDia.values());
       setSeriesEntradasSaidas(diasOrdenados);
 
-      const valorAtualTotal = (produtos || []).reduce(
-        (acc, p) =>
-          acc + Number(p.quantidade_atual || 0) * Number(p.custo_medio || 0),
-        0
-      );
-      const custoMedioGlobal =
-        (produtos || []).reduce((acc, p) => acc + Number(p.custo_medio || 0), 0) /
-        Math.max(1, (produtos || []).length);
+      const valorAtualTotal = (produtos || []).reduce((acc, p) => {
+        const cat = String(p.categoria || "").trim().toLowerCase();
+        if (cat === "serviço" || cat === "servico") return acc;
+        return acc + Math.max(0, Number(p.quantidade_atual || 0)) * Number(p.custo_medio || 0);
+      }, 0);
 
-      let saldoCorrente = Math.max(
-        0,
-        valorAtualTotal - deltaTotalPeriodo * custoMedioGlobal
-      );
+      let saldoValorCorrente = Math.max(0, valorAtualTotal - variacaoValorTotalPeriodo);
       const pontosValor = diasOrdenados.map((d) => {
-        saldoCorrente = Math.max(
-          0,
-          saldoCorrente + (d.entradas - d.saidas) * custoMedioGlobal
-        );
+        saldoValorCorrente = Math.max(0, saldoValorCorrente + d.deltaValor);
         return {
           chave: d.chave,
           label: d.label,
-          valor: saldoCorrente,
+          valor: saldoValorCorrente,
         };
       });
-
-      if (pontosValor.length > 0) {
-        pontosValor[pontosValor.length - 1].valor = valorAtualTotal;
-      }
       setEvolucaoValor(pontosValor);
 
       const vendidosMap = new Map();
       for (const item of itensVendaData || []) {
+        const vendaStatus = statusPorVenda.get(String(item.venda_id || ""));
+        if (!isVendaValidaParaRanking(vendaStatus)) continue;
+
         const chave = item.produto_id
           ? String(item.produto_id)
           : item.descricao || "Item";
@@ -357,13 +400,19 @@ export default function GraficosEstoque({ produtos = [], refreshKey = 0 }) {
         .sort((a, b) => b.quantidade - a.quantidade)
         .slice(0, 5);
       setMaiorMovimentacao(topMovimentados);
+    } catch (err) {
+      console.error("Erro ao carregar gráficos de estoque:", err);
     } finally {
-      setLoading(false);
+      if (ativoRef.current) setLoading(false);
     }
-  }, [periodoDias, produtos]);
+  }, [periodoDias, produtos, todosProdutos]);
 
   useEffect(() => {
-    carregarDadosGraficos();
+    const ativoRef = { current: true };
+    carregarDadosGraficos(ativoRef);
+    return () => {
+      ativoRef.current = false;
+    };
   }, [carregarDadosGraficos, refreshKey]);
 
   return (

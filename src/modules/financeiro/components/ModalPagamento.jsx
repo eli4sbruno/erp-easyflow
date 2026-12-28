@@ -10,12 +10,41 @@ const CheckIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColo
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
+const parseMoedaInput = (raw) => {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  const texto = String(raw ?? '').trim().replace(/R\$/gi, '').replace(/\s+/g, '');
+  if (!texto) return 0;
+  if (texto.includes(',')) {
+    const num = Number(texto.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^\d{1,3}(\.\d{3})+$/.test(texto)) {
+    const num = Number(texto.replace(/\./g, ''));
+    return Number.isFinite(num) ? num : 0;
+  }
+  const num = Number(texto);
+  return Number.isFinite(num) ? num : 0;
+};
+
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const dataLocalISO = (baseDate = new Date()) => {
+  const ano = baseDate.getFullYear();
+  const mes = String(baseDate.getMonth() + 1).padStart(2, '0');
+  const dia = String(baseDate.getDate()).padStart(2, '0');
+  return `${ano}-${mes}-${dia}`;
+};
+
+const categoriasReceita = ['Venda de Produtos', 'Prestação de Serviços', 'Rendimentos', 'Outras Receitas'];
+const categoriasDespesa = ['Fornecedores', 'Impostos e Taxas', 'Folha de Pagamento', 'Manutenção', 'Marketing', 'Outras Despesas'];
+const centrosCustoList = ['Administrativo', 'Produção', 'Vendas', 'Marketing', 'Logística'];
+
 export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosIniciais }) {
   const [tipoTransacao, setTipoTransacao] = useState('receita');
   const [entidade, setEntidade] = useState('');
   const [valorTotalStr, setValorTotalStr] = useState('');
   const [condicaoPagamento, setCondicaoPagamento] = useState('avista');
-  const [categoria, setCategoria] = useState('');
+  const [categoria, setCategoria] = useState(categoriasReceita[0]);
   const [centroCusto, setCentroCusto] = useState('Administrativo');
 
   // Estados para o Carrinho Multi-Pagamentos
@@ -26,38 +55,43 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
   const faturandoRef = useRef(false);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  const categoriasReceita = ['Venda de Produtos', 'Prestação de Serviços', 'Rendimentos', 'Outras Receitas'];
-  const categoriasDespesa = ['Fornecedores', 'Impostos e Taxas', 'Folha de Pagamento', 'Manutenção', 'Marketing', 'Outras Despesas'];
-  const centrosCustoList = ['Administrativo', 'Produção', 'Vendas', 'Marketing', 'Logística'];
-
   const isReceita = tipoTransacao === 'receita';
   const categoriasAtuais = isReceita ? categoriasReceita : categoriasDespesa;
+  const bloquearTipo = Boolean(dadosIniciais?.venda_id || dadosIniciais?.bloquearTipo);
 
   useEffect(() => {
     setCategoria(isReceita ? categoriasReceita[0] : categoriasDespesa[0]);
-  }, [tipoTransacao]);
+  }, [isReceita]);
 
   useEffect(() => {
     if (isOpen) {
-      const vlr = Number(dadosIniciais?.valor) || 0;
-      const vlrFormatado = vlr.toFixed(2).replace('.', ',');
+      const temValorInicial = dadosIniciais?.valor !== undefined && dadosIniciais?.valor !== null;
+      const vlr = Math.max(0, round2(Number(dadosIniciais?.valor) || 0));
+      const vlrFormatado = temValorInicial ? vlr.toFixed(2).replace('.', ',') : '';
 
       setEntidade(dadosIniciais?.cliente || '');
       setValorTotalStr(vlrFormatado);
 
-      const condicaoHerdada = dadosIniciais?.condicao_pagamento === '50% Entrada / 50% Entrega' ? 'sinal_entrega' : 'avista';
+      const condRaw = String(dadosIniciais?.condicao_pagamento || '').trim();
+      let condicaoHerdada = 'avista';
+      if (condRaw === '50% Entrada / 50% Entrega' || condRaw === 'sinal_entrega') {
+        condicaoHerdada = 'sinal_entrega';
+      } else if (condRaw === 'Faturado (Boleto)' || condRaw === 'Pagamento na Retirada' || condRaw === 'pendente') {
+        condicaoHerdada = 'pendente';
+      }
       setCondicaoPagamento(condicaoHerdada);
 
-      const recebidoInicial = condicaoHerdada === 'sinal_entrega' ? (vlr / 2) : vlr;
-      setValorRecebidoStr(recebidoInicial.toFixed(2).replace('.', ','));
+      const recebidoInicial = condicaoHerdada === 'sinal_entrega' ? round2(vlr / 2) : condicaoHerdada === 'pendente' ? 0 : vlr;
+      setValorRecebidoStr(temValorInicial && recebidoInicial > 0 ? recebidoInicial.toFixed(2).replace('.', ',') : '');
 
-      if (dadosIniciais?.venda_id) {
+      if (dadosIniciais?.venda_id || dadosIniciais?.bloquearTipo) {
         setTipoTransacao('receita');
         setCategoria('Venda de Produtos');
-        setCentroCusto('Vendas');
+        setCentroCusto(dadosIniciais?.centro_custo || 'Vendas');
       } else {
         setTipoTransacao('receita');
-        setCentroCusto('Administrativo');
+        setCategoria(categoriasReceita[0]);
+        setCentroCusto(dadosIniciais?.centro_custo || 'Administrativo');
       }
 
       setFormaPagamento('PIX');
@@ -68,42 +102,67 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
   }, [isOpen, dadosIniciais]);
 
   // Matemáticas Principais
-  const valorTotalNum = Number(valorTotalStr.toString().replace(/\./g, '').replace(',', '.')) || 0;
-  const valorEsperadoGeral = condicaoPagamento === 'sinal_entrega' ? Number((valorTotalNum / 2).toFixed(2)) : valorTotalNum;
+  const valorTotalNum = round2(parseMoedaInput(valorTotalStr));
+  const valorEsperadoGeral =
+    condicaoPagamento === 'sinal_entrega'
+      ? round2(valorTotalNum / 2)
+      : condicaoPagamento === 'pendente'
+        ? 0
+        : valorTotalNum;
+  const valorRestanteSinal = condicaoPagamento === 'sinal_entrega' ? round2(valorTotalNum - valorEsperadoGeral) : 0;
 
-  const totalJaAdicionado = pagamentosAdicionados.reduce((acc, p) => acc + p.valor, 0);
-  const valorRestante = Number((valorEsperadoGeral - totalJaAdicionado).toFixed(2));
+  const totalJaAdicionado = round2(pagamentosAdicionados.reduce((acc, p) => acc + p.valor, 0));
+  const valorRestante = round2(valorEsperadoGeral - totalJaAdicionado);
 
-  const valorInputNum = Number(valorRecebidoStr.toString().replace(/\./g, '').replace(',', '.')) || 0;
+  const valorInputNum = round2(parseMoedaInput(valorRecebidoStr));
 
   // Troco só é calculado se o usuário usar Dinheiro ou Cheque e der um valor maior que o restante
   const calcularTroco = (formaPagamento === 'Dinheiro' || formaPagamento === 'Cheque');
-  const troco = calcularTroco && valorInputNum > valorRestante ? Number((valorInputNum - valorRestante).toFixed(2)) : 0;
-  const faltaInput = valorInputNum < valorRestante ? Number((valorRestante - valorInputNum).toFixed(2)) : 0;
+  const troco = calcularTroco && valorInputNum > valorRestante ? round2(valorInputNum - valorRestante) : 0;
+  const faltaInput = valorInputNum < valorRestante ? round2(valorRestante - valorInputNum) : 0;
+
+  const handleAlterarValorTotal = (novoTexto) => {
+    setValorTotalStr(novoTexto);
+    const novoTotal = round2(parseMoedaInput(novoTexto));
+    setPagamentosAdicionados([]);
+    const novoEsperado =
+      condicaoPagamento === 'sinal_entrega'
+        ? round2(novoTotal / 2)
+        : condicaoPagamento === 'pendente'
+          ? 0
+          : novoTotal;
+    setValorRecebidoStr(novoEsperado > 0 ? novoEsperado.toFixed(2).replace('.', ',') : '');
+  };
 
   // Atualizações de UI (Mudança de Condição ou Forma de Pagamento)
   const handleMudarCondicao = (condicao) => {
     setCondicaoPagamento(condicao);
     setPagamentosAdicionados([]);
-    const novoEsperado = condicao === 'sinal_entrega' ? valorTotalNum / 2 : valorTotalNum;
-    setValorRecebidoStr(novoEsperado.toFixed(2).replace('.', ','));
+    const novoEsperado =
+      condicao === 'sinal_entrega'
+        ? round2(valorTotalNum / 2)
+        : condicao === 'pendente'
+          ? 0
+          : valorTotalNum;
+    setValorRecebidoStr(novoEsperado > 0 ? novoEsperado.toFixed(2).replace('.', ',') : '');
   };
 
   const handleMudarFormaPagamento = (forma) => {
     setFormaPagamento(forma);
-    setValorRecebidoStr(valorRestante.toFixed(2).replace('.', ','));
+    setValorRecebidoStr(valorRestante > 0 ? valorRestante.toFixed(2).replace('.', ',') : '');
   };
 
   const adicionarPagamentoParcial = () => {
     if (valorInputNum <= 0) return;
 
+    const valorAplicado = Math.min(valorInputNum, valorRestante);
     setPagamentosAdicionados([...pagamentosAdicionados, {
       forma: formaPagamento,
-      valor: valorInputNum
+      valor: valorAplicado
     }]);
 
-    const novoRestante = valorRestante - valorInputNum;
-    setValorRecebidoStr(novoRestante.toFixed(2).replace('.', ','));
+    const novoRestante = round2(valorRestante - valorAplicado);
+    setValorRecebidoStr(novoRestante > 0 ? novoRestante.toFixed(2).replace('.', ',') : '');
   };
 
   const removerPagamento = (index) => {
@@ -111,8 +170,8 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
     const itemRemovido = novaLista.splice(index, 1)[0];
     setPagamentosAdicionados(novaLista);
 
-    const novoRestante = valorRestante + itemRemovido.valor;
-    setValorRecebidoStr(novoRestante.toFixed(2).replace('.', ','));
+    const novoRestante = round2(valorRestante + itemRemovido.valor);
+    setValorRecebidoStr(novoRestante > 0 ? novoRestante.toFixed(2).replace('.', ',') : '');
   };
 
   // Finalização do Faturamento (responsabilidade restrita a transacoes)
@@ -128,73 +187,105 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
         alert("Sessão expirada. Faça login novamente.");
         return;
       }
-      if (!entidade || !valorTotalNum || !categoria) {
-        alert("Preencha cliente/fornecedor, valor e plano de contas.");
+      const permitirZero = Boolean(dadosIniciais?.permitirValorZero && valorTotalNum === 0);
+      if (!entidade.trim() || !categoria || (!permitirZero && valorTotalNum <= 0)) {
+        alert("Preencha cliente/fornecedor, um valor maior que zero e o plano de contas.");
         return;
       }
 
-      let novasTransacoes = [];
-      const hoje = new Date().toISOString().split('T')[0];
+      if (valorRestante < 0) {
+        alert("A soma dos pagamentos parciais excede o valor esperado. Remova ou ajuste os pagamentos.");
+        return;
+      }
+
+      const novasTransacoes = [];
+      const hoje = dataLocalISO();
 
       const baseTransacao = {
         user_id: user.id,
         venda_id: dadosIniciais?.venda_id || null,
-        cliente: entidade,
+        cliente: entidade.trim(),
         tipo: tipoTransacao,
         categoria: categoria,
         centro_custo: centroCusto,
         descricao: dadosIniciais?.descricao || (isReceita ? 'Receita Direta' : 'Despesa Direta')
       };
 
-      let pagamentosFinais = [...pagamentosAdicionados];
-
-      if (valorRestante > 0) {
-        if (valorInputNum >= valorRestante) {
-          pagamentosFinais.push({ forma: formaPagamento, valor: valorRestante });
-        } else {
-          alert("O valor inserido é menor que o saldo restante. Clique em 'Adicionar Pagamento Parcial' ou corrija o valor.");
-          return;
-        }
-      }
-
-      // Grava cada pagamento que foi dado agora
-      pagamentosFinais.forEach(pag => {
-        let descExtra = '';
-        if (condicaoPagamento === 'sinal_entrega') {
-          descExtra = ' (Sinal)';
-        } else if (pagamentosFinais.length > 1) {
-          descExtra = ` (Parte em ${pag.forma})`;
-        } else {
-          descExtra = ' - À Vista';
-        }
-
-        novasTransacoes.push({
-          ...baseTransacao,
-          forma_pagamento: pag.forma,
-          descricao: `${baseTransacao.descricao}${descExtra}`,
-          valor: pag.valor,
-          data_vencimento: hoje,
-          status: 'Pago'
-        });
-      });
-
-      // Grava a dívida (O restante) se for 50% de sinal
-      if (condicaoPagamento === 'sinal_entrega') {
+      if (condicaoPagamento === 'pendente') {
         const dataFutura = new Date();
         dataFutura.setDate(dataFutura.getDate() + 15);
-        const vencimentoRestante = dataFutura.toISOString().split('T')[0];
-
         novasTransacoes.push({
           ...baseTransacao,
-          forma_pagamento: 'A Definir',
-          descricao: `${baseTransacao.descricao} (Restante a Pagar)`,
-          valor: Number((valorTotalNum / 2).toFixed(2)),
-          data_vencimento: vencimentoRestante,
+          forma_pagamento: dadosIniciais?.condicao_pagamento || 'Faturado',
+          descricao: `${baseTransacao.descricao} (${dadosIniciais?.condicao_pagamento || 'A Prazo'})`,
+          valor: valorTotalNum,
+          data_vencimento: dataLocalISO(dataFutura),
           status: 'Pendente'
         });
+      } else if (permitirZero && valorTotalNum === 0) {
+        novasTransacoes.push({
+          ...baseTransacao,
+          forma_pagamento: 'Desconto 100%',
+          descricao: `${baseTransacao.descricao} - Bonificado`,
+          valor: 0,
+          data_vencimento: hoje,
+          data_pagamento: hoje,
+          status: 'Pago'
+        });
+      } else {
+        const pagamentosFinais = [...pagamentosAdicionados];
+
+        if (valorRestante > 0) {
+          if (valorInputNum >= valorRestante) {
+            pagamentosFinais.push({ forma: formaPagamento, valor: valorRestante });
+          } else {
+            alert("O valor inserido é menor que o saldo restante. Clique em 'Adicionar Pagamento Parcial' ou corrija o valor.");
+            return;
+          }
+        }
+
+        pagamentosFinais.forEach((pag) => {
+          let descExtra;
+          if (condicaoPagamento === 'sinal_entrega') {
+            descExtra = ' (Sinal)';
+          } else if (pagamentosFinais.length > 1) {
+            descExtra = ` (Parte em ${pag.forma})`;
+          } else {
+            descExtra = ' - À Vista';
+          }
+
+          novasTransacoes.push({
+            ...baseTransacao,
+            forma_pagamento: pag.forma,
+            descricao: `${baseTransacao.descricao}${descExtra}`,
+            valor: round2(pag.valor),
+            data_vencimento: hoje,
+            data_pagamento: hoje,
+            status: 'Pago'
+          });
+        });
+
+        // Grava a dívida (O restante) se for 50% de sinal
+        if (condicaoPagamento === 'sinal_entrega' && valorRestanteSinal > 0) {
+          const dataFutura = new Date();
+          dataFutura.setDate(dataFutura.getDate() + 15);
+          const vencimentoRestante = dataLocalISO(dataFutura);
+
+          novasTransacoes.push({
+            ...baseTransacao,
+            forma_pagamento: 'A Definir',
+            descricao: `${baseTransacao.descricao} (Restante a Pagar)`,
+            valor: valorRestanteSinal,
+            data_vencimento: vencimentoRestante,
+            status: 'Pendente'
+          });
+        }
       }
 
-      const { error } = await supabase.from('transacoes').insert(novasTransacoes);
+      const { data: transacoesSalvas, error } = await supabase
+        .from('transacoes')
+        .insert(novasTransacoes)
+        .select('id');
 
       if (error) {
         console.error('Erro ao salvar no banco:', error);
@@ -202,8 +293,13 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
         return;
       }
 
+      if (onSuccess) {
+        await onSuccess(transacoesSalvas || []);
+      }
       onClose();
-      if (onSuccess) await onSuccess();
+    } catch (err) {
+      console.error('Erro ao concluir faturamento:', err);
+      alert(`Erro ao concluir faturamento: ${err.message}`);
     } finally {
       faturandoRef.current = false;
       setIsProcessing(false);
@@ -212,9 +308,11 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
 
   if (!isOpen) return null;
 
+  const precisaInformarValor = valorTotalNum <= 0 && !dadosIniciais?.permitirValorZero;
+
   return (
-    <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[10005] flex items-center justify-center p-4" onClick={onClose}>
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex flex-col lg:flex-row overflow-hidden animate-fade-in" onClick={e => e.stopPropagation()}>
+    <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[10010] flex items-center justify-center p-4" onClick={isProcessing ? undefined : onClose}>
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl flex flex-col lg:flex-row overflow-hidden animate-fade-in" onClick={(e) => e.stopPropagation()}>
 
         {/* LADO ESQUERDO: INFORMAÇÕES BASE */}
         <div className="w-full lg:w-5/12 bg-slate-50 p-6 lg:p-8 flex flex-col justify-between border-r border-slate-200">
@@ -225,7 +323,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
               </h3>
             </div>
 
-            {!dadosIniciais?.venda_id && (
+            {!bloquearTipo && (
               <div className="flex bg-slate-200 p-1 rounded-lg mb-6">
                 <button type="button" onClick={() => setTipoTransacao('receita')} className={`flex-1 py-1.5 text-sm font-bold rounded-md transition-all ${isReceita ? 'bg-white text-[#1B9C85] shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Entrada</button>
                 <button type="button" onClick={() => setTipoTransacao('despesa')} className={`flex-1 py-1.5 text-sm font-bold rounded-md transition-all ${!isReceita ? 'bg-white text-[#E74C3C] shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Saída</button>
@@ -242,29 +340,28 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Categoria</label>
                   <select value={categoria} onChange={(e) => setCategoria(e.target.value)} className="w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:border-[#0F4C81] bg-white text-sm text-slate-700">
-                    {categoriasAtuais.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                    {categoriasAtuais.map((cat) => <option key={cat} value={cat}>{cat}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-500 uppercase mb-1">C. de Custo</label>
                   <select value={centroCusto} onChange={(e) => setCentroCusto(e.target.value)} className="w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:border-[#0F4C81] bg-white text-sm text-slate-700">
-                    {centrosCustoList.map(centro => <option key={centro} value={centro}>{centro}</option>)}
+                    {centrosCustoList.map((centro) => <option key={centro} value={centro}>{centro}</option>)}
                   </select>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Valor Total (R$)</label>
-                <input type="text" value={valorTotalStr} onChange={(e) => setValorTotalStr(e.target.value)} className="w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none text-lg font-bold bg-white text-slate-800" />
+                <input type="text" inputMode="decimal" value={valorTotalStr} onChange={(e) => handleAlterarValorTotal(e.target.value)} placeholder="0,00" className="w-full border border-slate-300 rounded-lg p-2.5 focus:outline-none text-lg font-bold bg-white text-slate-800" />
               </div>
 
               <div className="pt-2">
                 <label className="block text-xs font-bold text-slate-500 uppercase mb-2">Condição Acordada</label>
-                <div className="grid grid-cols-2 gap-3">
-                  <button type="button" onClick={() => handleMudarCondicao('avista')} className={`p-2.5 border-2 rounded-lg text-xs font-bold transition-all ${condicaoPagamento === 'avista' ? (isReceita ? 'border-[#1B9C85] bg-[#1B9C85]/10 text-[#1B9C85]' : 'border-[#E74C3C] bg-[#E74C3C]/10 text-[#E74C3C]') : 'border-slate-200 text-slate-500 hover:border-slate-300'}`}>Pagar Tudo Agora</button>
-                  <button type="button" onClick={() => handleMudarCondicao('sinal_entrega')} className={`p-2.5 border-2 rounded-lg text-xs font-bold transition-all flex flex-col items-center leading-tight ${condicaoPagamento === 'sinal_entrega' ? 'border-[#0F4C81] bg-[#0F4C81]/10 text-[#0F4C81]' : 'border-slate-200 text-slate-500 hover:border-slate-300'}`}>
-                    <span>Sinal 50%</span>
-                  </button>
+                <div className="grid grid-cols-3 gap-2">
+                  <button type="button" onClick={() => handleMudarCondicao('avista')} className={`p-2 border-2 rounded-lg text-xs font-bold transition-all ${condicaoPagamento === 'avista' ? (isReceita ? 'border-[#1B9C85] bg-[#1B9C85]/10 text-[#1B9C85]' : 'border-[#E74C3C] bg-[#E74C3C]/10 text-[#E74C3C]') : 'border-slate-200 text-slate-500 hover:border-slate-300'}`}>À Vista</button>
+                  <button type="button" onClick={() => handleMudarCondicao('sinal_entrega')} className={`p-2 border-2 rounded-lg text-xs font-bold transition-all ${condicaoPagamento === 'sinal_entrega' ? 'border-[#0F4C81] bg-[#0F4C81]/10 text-[#0F4C81]' : 'border-slate-200 text-slate-500 hover:border-slate-300'}`}>Sinal 50%</button>
+                  <button type="button" onClick={() => handleMudarCondicao('pendente')} className={`p-2 border-2 rounded-lg text-xs font-bold transition-all ${condicaoPagamento === 'pendente' ? 'border-amber-500 bg-amber-500/10 text-amber-700' : 'border-slate-200 text-slate-500 hover:border-slate-300'}`}>A Prazo</button>
                 </div>
               </div>
             </div>
@@ -273,12 +370,25 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
 
         {/* LADO DIREITO: O CARRINHO DE PAGAMENTOS */}
         <div className="w-full lg:w-7/12 bg-slate-800 text-white p-6 lg:p-8 flex flex-col relative">
-          <button type="button" onClick={onClose} className="absolute top-6 right-6 text-slate-400 hover:text-white transition-colors"><CloseIcon /></button>
+          <button type="button" onClick={onClose} disabled={isProcessing} className="absolute top-6 right-6 text-slate-400 hover:text-white transition-colors disabled:opacity-40"><CloseIcon /></button>
 
           <div className="mb-6">
-            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Total a Receber Neste Momento</h4>
-            <p className="text-4xl font-black text-[#1B9C85]">{formatMoeda(valorEsperadoGeral)}</p>
-            {condicaoPagamento === 'sinal_entrega' && <p className="text-xs text-amber-400 mt-1 font-medium">A outra metade ({formatMoeda(valorEsperadoGeral)}) será gerada como dívida pendente (Restante a Pagar).</p>}
+            <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
+              {condicaoPagamento === 'pendente' ? 'Valor a Faturar (Pendente)' : 'Total a Receber Neste Momento'}
+            </h4>
+            <p className="text-4xl font-black text-[#1B9C85]">
+              {formatMoeda(condicaoPagamento === 'pendente' ? valorTotalNum : valorEsperadoGeral)}
+            </p>
+            {condicaoPagamento === 'sinal_entrega' && (
+              <p className="text-xs text-amber-400 mt-1 font-medium">
+                A outra metade ({formatMoeda(valorRestanteSinal)}) será gerada como dívida pendente (Restante a Pagar).
+              </p>
+            )}
+            {condicaoPagamento === 'pendente' && (
+              <p className="text-xs text-amber-400 mt-1 font-medium">
+                Será gerado um título pendente com vencimento em 15 dias.
+              </p>
+            )}
           </div>
 
           {/* LISTA MULTI-PAGAMENTOS */}
@@ -308,7 +418,18 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
           )}
 
           {/* ÁREA DE INPUT */}
-          {valorRestante > 0 ? (
+          {precisaInformarValor ? (
+            <div className="flex-1 flex flex-col justify-center items-center text-center animate-fade-in">
+              <p className="text-slate-400 text-sm">Informe um <strong>Valor Total</strong> maior que zero ao lado para escolher a forma de pagamento.</p>
+            </div>
+          ) : condicaoPagamento === 'pendente' ? (
+            <div className="flex-1 flex flex-col justify-center items-center text-center animate-fade-in">
+              <p className="text-slate-300 text-sm mb-6">O lançamento será registrado como <strong>Pendente</strong> no Contas a Receber/Pagar.</p>
+              <button type="button" onClick={handleFaturar} disabled={isProcessing} className="w-full py-4 bg-amber-500 hover:bg-amber-600 text-white rounded-xl font-bold text-lg shadow-lg transition-transform active:scale-95 disabled:opacity-70">
+                {isProcessing ? 'Processando...' : 'Gerar Lançamento Pendente'}
+              </button>
+            </div>
+          ) : valorRestante > 0 ? (
             <div className="space-y-4 flex-1 animate-fade-in">
               <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Selecione o Método</h4>
               <div className="grid grid-cols-4 gap-2 mb-4">
@@ -320,7 +441,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
 
               <div>
                 <label className="block text-xs font-bold text-slate-400 uppercase mb-2">Valor Entregue pelo Cliente (R$)</label>
-                <input type="text" value={valorRecebidoStr} onChange={(e) => setValorRecebidoStr(e.target.value)} className="w-full text-2xl font-bold px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-xl focus:outline-none focus:border-[#1B9C85] text-white" />
+                <input type="text" inputMode="decimal" value={valorRecebidoStr} onChange={(e) => setValorRecebidoStr(e.target.value)} className="w-full text-2xl font-bold px-4 py-3 bg-slate-900 border-2 border-slate-700 rounded-xl focus:outline-none focus:border-[#1B9C85] text-white" />
               </div>
 
               {calcularTroco && troco > 0 && (
@@ -331,7 +452,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
               )}
 
               {faltaInput > 0 ? (
-                <button type="button" onClick={adicionarPagamentoParcial} className="mt-4 w-full py-3.5 bg-slate-600 hover:bg-slate-500 text-white rounded-xl font-bold shadow-sm transition-colors flex items-center justify-center gap-2">
+                <button type="button" onClick={adicionarPagamentoParcial} disabled={valorInputNum <= 0} className="mt-4 w-full py-3.5 bg-slate-600 hover:bg-slate-500 text-white rounded-xl font-bold shadow-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
                   Adicionar Pagamento Parcial de {formatMoeda(valorInputNum)}
                 </button>
               ) : (
@@ -345,7 +466,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
               <div className="w-16 h-16 bg-green-500/20 text-green-400 rounded-full flex items-center justify-center mb-4"><CheckIcon /></div>
               <h3 className="text-xl font-bold text-white mb-2">Pagamento Completo!</h3>
               <p className="text-slate-400 mb-6">Aguardando confirmação para salvar no sistema.</p>
-              <button type="button" onClick={handleFaturar} disabled={isProcessing} className="w-full py-4 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-xl font-bold text-lg shadow-lg transition-transform active:scale-95">
+              <button type="button" onClick={handleFaturar} disabled={isProcessing} className="w-full py-4 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-xl font-bold text-lg shadow-lg transition-transform active:scale-95 disabled:opacity-70">
                 {isProcessing ? 'Processando...' : 'Concluir Lançamento no Banco'}
               </button>
             </div>

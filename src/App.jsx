@@ -21,18 +21,31 @@ const PRODUCAO_ATIVA = true;
 export default function App() {
   const [session, setSession] = useState(null);
   const [isCheckingSession, setIsCheckingSession] = useState(true);
+  const [isRecoveryMode, setIsRecoveryMode] = useState(false);
 
-  // Lógica de Autenticação do Supabase (Mantida idêntica à sua)
+  // Lógica de Autenticação do Supabase
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setSession(session);
-      setIsCheckingSession(false);
-    });
+    supabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        setSession(session);
+      })
+      .catch((err) => {
+        console.error("Erro ao verificar sessão:", err);
+      })
+      .finally(() => {
+        setIsCheckingSession(false);
+      });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       setSession(session);
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsRecoveryMode(true);
+      } else if (event === 'SIGNED_OUT') {
+        setIsRecoveryMode(false);
+      }
     });
 
     return () => subscription.unsubscribe();
@@ -41,9 +54,10 @@ export default function App() {
   const handleLogout = async () => {
     await supabase.auth.signOut();
     setSession(null);
+    setIsRecoveryMode(false);
   };
 
-  // Ecrã de Loading Inicial (Mantido idêntico ao seu)
+  // Ecrã de Loading Inicial
   if (isCheckingSession) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[#F5F7FA]">
@@ -55,13 +69,22 @@ export default function App() {
     );
   }
 
+  if (isRecoveryMode) {
+    return (
+      <Login
+        isRecoveryMode={true}
+        onRecoveryDone={() => setIsRecoveryMode(false)}
+      />
+    );
+  }
+
   return (
     <Router>
       <Routes>
         {/* Rota Pública: Tela de Login */}
         <Route
           path="/login"
-          element={!session ? <Login setSession={setSession} /> : <Navigate to="/dashboard" replace />}
+          element={!session ? <Login /> : <Navigate to="/dashboard" replace />}
         />
 
         {/*
@@ -92,6 +115,9 @@ export default function App() {
           <Route path="/clientes" element={<div className="max-w-7xl mx-auto h-full"><Clientes /></div>} />
           <Route path="/configuracoes" element={<div className="max-w-7xl mx-auto h-full"><Configuracoes /></div>} />
         </Route>
+
+        {/* Rota Fallback para URLs inexistentes */}
+        <Route path="*" element={<Navigate to={session ? "/dashboard" : "/login"} replace />} />
       </Routes>
     </Router>
   );
