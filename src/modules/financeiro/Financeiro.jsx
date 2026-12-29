@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from "@/supabaseClient";
 import ModalPagamento from "@/modules/financeiro/components/ModalPagamento";
+import { toast, confirmarAcao } from '@/services/feedback';
 
 const dataLocalISO = () => new Date().toLocaleDateString('en-CA');
 
 // --- Ícones ---
-const PlusIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path></svg>;
+const PlusIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path></svg>;
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
+const CancelIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"></path></svg>;
 const CheckCircleIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>;
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
@@ -77,8 +79,10 @@ export default function Financeiro() {
       .eq('id', transacao.id);
 
     if (error) {
-      alert(`Erro ao confirmar pagamento: ${error.message}`);
+      toast.error(`Erro ao confirmar pagamento: ${error.message}`);
       fetchTransacoes({ silencioso: true });
+    } else {
+      toast.success('Pagamento confirmado com sucesso!');
     }
   };
 
@@ -87,7 +91,13 @@ export default function Financeiro() {
     const jaCancelado = isCancelado(transacao.status);
 
     if (temVenda && !jaCancelado) {
-      if (!window.confirm("Este lançamento está vinculado a uma venda. Deseja marcá-lo como 'Cancelado' preservando o histórico de auditoria?")) return;
+      const ok = await confirmarAcao({
+        title: 'Cancelar lançamento vinculado',
+        message: "Este lançamento está vinculado a uma venda. Deseja marcá-lo como 'Cancelado' preservando o histórico de auditoria?",
+        confirmText: 'Sim, cancelar',
+        variant: 'warning',
+      });
+      if (!ok) return;
 
       setTransacoes((prev) =>
         prev.map((t) => (t.id === transacao.id ? { ...t, status: 'Cancelado' } : t))
@@ -98,19 +108,29 @@ export default function Financeiro() {
         .eq('id', transacao.id);
 
       if (error) {
-        alert(`Erro ao cancelar lançamento: ${error.message}`);
+        toast.error(`Erro ao cancelar lançamento: ${error.message}`);
         fetchTransacoes({ silencioso: true });
+      } else {
+        toast.success('Lançamento marcado como cancelado.');
       }
       return;
     }
 
-    if (!window.confirm("Deseja realmente excluir este lançamento financeiro?")) return;
+    const ok = await confirmarAcao({
+      title: 'Excluir lançamento',
+      message: 'Deseja realmente excluir este lançamento financeiro? Esta ação não pode ser desfeita.',
+      confirmText: 'Excluir',
+      variant: 'danger',
+    });
+    if (!ok) return;
 
     setTransacoes((prev) => prev.filter((t) => t.id !== transacao.id));
     const { error } = await supabase.from('transacoes').delete().eq('id', transacao.id);
     if (error) {
-      alert(`Erro ao excluir: ${error.message}`);
+      toast.error(`Erro ao excluir: ${error.message}`);
       fetchTransacoes({ silencioso: true });
+    } else {
+      toast.success('Lançamento excluído.');
     }
   };
 
@@ -179,15 +199,12 @@ export default function Financeiro() {
   return (
     <div className="space-y-6 animate-fade-in relative z-0 pb-32">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-[#0F4C81]">Gestão Financeira</h2>
-          <p className="text-sm text-slate-500">Controle de receitas, despesas, pendências e fluxo de caixa.</p>
-        </div>
+        <p className="text-sm text-slate-500">Controle de receitas, despesas, pendências e fluxo de caixa.</p>
 
         <button
           type="button"
           onClick={() => setIsModalOpen(true)}
-          className="px-5 py-2.5 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-xl font-bold shadow-lg transition-transform active:scale-95 flex items-center gap-2"
+          className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
         >
           <PlusIcon /> Novo Lançamento
         </button>
@@ -198,7 +215,7 @@ export default function Financeiro() {
         <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#1B9C85]">
           <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Entradas (Pagas)</h3>
           <div className="text-2xl font-bold text-[#1B9C85]">{formatMoeda(resumo.receitasPagas)}</div>
-          <p className="text-[11px] text-slate-400 mt-1">
+          <p className="text-xs text-slate-500 mt-1">
             A receber: <span className="font-semibold text-amber-600">{formatMoeda(resumo.receitasPendentes)}</span>
           </p>
         </div>
@@ -206,7 +223,7 @@ export default function Financeiro() {
         <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#E74C3C]">
           <h3 className="text-xs font-semibold text-slate-500 uppercase mb-1">Saídas (Pagas)</h3>
           <div className="text-2xl font-bold text-[#E74C3C]">{formatMoeda(resumo.despesasPagas)}</div>
-          <p className="text-[11px] text-slate-400 mt-1">
+          <p className="text-xs text-slate-500 mt-1">
             A pagar: <span className="font-semibold text-amber-600">{formatMoeda(resumo.despesasPendentes)}</span>
           </p>
         </div>
@@ -216,7 +233,7 @@ export default function Financeiro() {
           <div className={`text-2xl font-bold ${resumo.saldoCaixa >= 0 ? 'text-[#0F4C81]' : 'text-[#E74C3C]'}`}>
             {formatMoeda(resumo.saldoCaixa)}
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Realizado (entradas − saídas pagas)</p>
+          <p className="text-xs text-slate-500 mt-1">Realizado (entradas − saídas pagas)</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-amber-400">
@@ -224,7 +241,7 @@ export default function Financeiro() {
           <div className="text-2xl font-bold text-slate-800">
             {formatMoeda(resumo.receitasPendentes + resumo.despesasPendentes)}
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Soma de títulos pendentes</p>
+          <p className="text-xs text-slate-500 mt-1">Soma de títulos pendentes</p>
         </div>
       </div>
 
@@ -333,23 +350,23 @@ export default function Financeiro() {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-medium text-slate-800">{t.cliente || '---'}</td>
-                      <td className="px-6 py-4 text-slate-500">
+                      <td className="px-6 py-4 text-slate-600">
                         <div>{t.descricao || '---'}</div>
                         {t.forma_pagamento && (
-                          <div className="text-[11px] text-slate-400">Forma: {t.forma_pagamento}</div>
+                          <div className="text-xs text-slate-500">Forma: {t.forma_pagamento}</div>
                         )}
                       </td>
                       <td className="px-6 py-4 text-xs">
                         <div className="font-semibold text-slate-600">{t.categoria || '---'}</div>
                         {t.centro_custo && (
-                          <div className="text-[11px] text-slate-400">{t.centro_custo}</div>
+                          <div className="text-xs text-slate-500">{t.centro_custo}</div>
                         )}
                       </td>
                       <td className={`px-6 py-4 font-bold ${cancelado ? 'line-through text-slate-400' : t.tipo === 'receita' ? 'text-[#1B9C85]' : 'text-[#E74C3C]'}`}>
                         {t.tipo === 'despesa' ? `- ${formatMoeda(t.valor)}` : formatMoeda(t.valor)}
                       </td>
                       <td className="px-6 py-4">
-                        <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase ${badgeStatus}`}>
+                        <span className={`px-2.5 py-1 rounded-md text-[11px] font-bold uppercase ${badgeStatus}`}>
                           {statusAtual}
                         </span>
                       </td>
@@ -359,20 +376,34 @@ export default function Financeiro() {
                             <button
                               type="button"
                               onClick={() => marcarComoPago(t)}
-                              className="text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 transition-colors p-1 rounded"
+                              aria-label="Marcar como Pago"
+                              className="text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 transition-colors p-1.5 rounded-lg"
                               title="Marcar como Pago"
                             >
                               <CheckCircleIcon />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => cancelarOuApagarTransacao(t)}
-                            className="text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors p-1 rounded"
-                            title={t.venda_id && !cancelado ? "Cancelar lançamento" : "Excluir"}
-                          >
-                            <TrashIcon />
-                          </button>
+                          {t.venda_id && !cancelado ? (
+                            <button
+                              type="button"
+                              onClick={() => cancelarOuApagarTransacao(t)}
+                              aria-label="Cancelar lançamento"
+                              className="text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition-colors p-1.5 rounded-lg"
+                              title="Cancelar lançamento (preserva histórico)"
+                            >
+                              <CancelIcon />
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => cancelarOuApagarTransacao(t)}
+                              aria-label="Excluir lançamento"
+                              className="text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors p-1.5 rounded-lg"
+                              title="Excluir lançamento"
+                            >
+                              <TrashIcon />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

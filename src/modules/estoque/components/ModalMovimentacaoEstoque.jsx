@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
+import { toast } from "@/services/feedback";
 
 export default function ModalMovimentacaoEstoque({
   isOpen,
@@ -47,20 +48,20 @@ export default function ModalMovimentacaoEstoque({
     const qtdNum = parseFloat(quantidade);
 
     if (!quantidade || Number.isNaN(qtdNum) || qtdNum <= 0) {
-      alert("Informe uma quantidade válida maior que zero.");
+      toast.warning("Informe uma quantidade válida maior que zero.");
       return;
     }
 
     if (isEntrada && custoUnitario !== "") {
       const custoCheck = parseFloat(custoUnitario);
       if (Number.isNaN(custoCheck) || custoCheck < 0) {
-        alert("Informe um custo unitário válido (maior ou igual a zero).");
+        toast.warning("Informe um custo unitário válido (maior ou igual a zero).");
         return;
       }
     }
 
     if (!isEntrada && !produto.permitir_saldo_negativo && saldoAtual - qtdNum < 0) {
-      alert("Estoque insuficiente para esta saída!");
+      toast.warning("Estoque insuficiente para esta saída!");
       return;
     }
 
@@ -118,7 +119,7 @@ export default function ModalMovimentacaoEstoque({
       onClose();
     } catch (err) {
       console.error(err);
-      alert(`Erro ao salvar movimentação: ${err.message}`);
+      toast.error(`Erro ao salvar movimentação: ${err.message}`);
     } finally {
       setIsSubmitting(false);
     }

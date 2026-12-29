@@ -53,8 +53,10 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
 
         {/* BOTÃO FLUTUANTE DE MINIMIZAR (Escondido no mobile) */}
         <button
+          type="button"
           onClick={() => setIsMinimized(!isMinimized)}
-          className="hidden md:flex absolute -right-3 top-6 w-6 h-6 bg-[#1B9C85] text-white rounded-full items-center justify-center shadow-lg hover:bg-[#15806c] transition-colors z-[60] cursor-pointer border border-[#1B263B]"
+          aria-label={isMinimized ? "Expandir Menu" : "Minimizar Menu"}
+          className="hidden md:flex absolute -right-4 top-4 w-8 h-8 bg-[#1B9C85] text-white rounded-full items-center justify-center shadow-lg hover:bg-[#15806c] transition-colors z-[60] cursor-pointer border-2 border-white"
           title={isMinimized ? "Expandir Menu" : "Minimizar Menu"}
         >
           {isMinimized ? <ChevronRight /> : <ChevronLeft />}
@@ -70,9 +72,9 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
 
           {/* Título de Seção Inteligente */}
           {colapsada ? (
-            <div className="text-[10px] font-bold text-slate-500 text-center mb-4 border-b border-slate-700 pb-2">MENU</div>
+            <div className="text-[11px] font-bold text-slate-400 text-center mb-4 border-b border-slate-700 pb-2 tracking-wider">MENU</div>
           ) : (
-            <div className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-4 ml-3 whitespace-nowrap">Menu Principal</div>
+            <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-4 ml-3 whitespace-nowrap">Menu Principal</div>
           )}
 
           {menuItems.map((item) => (
@@ -109,7 +111,9 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
           {colapsada ? (
             // Logout quando minimizado (Apenas o ícone para caber)
             <button
+              type="button"
               onClick={handleLogout}
+              aria-label="Encerrar Sessão"
               title="Encerrar Sessão"
               className="p-2 text-red-400 hover:bg-red-400/10 hover:text-red-300 rounded-lg transition-colors"
             >

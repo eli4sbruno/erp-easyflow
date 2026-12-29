@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
 import { cancelarOrdensVinculadasVenda } from "@/modules/vendas/utils/cancelamentoVendaOS";
+import { toast, confirmarAcao } from "@/services/feedback";
 
 // Ícones
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -230,20 +231,29 @@ export default function Vendas() {
   const apagarPedido = async (id) => {
     const pedidoAtual = pedidos.find((p) => p.id === id);
 
-    const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta venda?\n\n" +
-      "• O status da venda será alterado para 'Cancelada'.\n" +
-      "• Itens baixados no estoque serão estornados no Ledger.\n" +
-      (pedidoAtual?.tem_os ? "• As O.S. vinculadas em Produção também serão marcadas como 'Cancelada' (com estorno de materiais).\n" : "")
-    );
+    const confirmacao = await confirmarAcao({
+      title: 'Cancelar venda',
+      message:
+        "Deseja realmente CANCELAR esta venda?\n\n" +
+        "• O status da venda será alterado para 'Cancelada'.\n" +
+        "• Itens baixados no estoque serão estornados no Ledger.\n" +
+        (pedidoAtual?.tem_os ? "• As O.S. vinculadas em Produção também serão marcadas como 'Cancelada' (com estorno de materiais)." : ""),
+      confirmText: 'Sim, cancelar venda',
+      variant: 'danger',
+    });
 
     if (!confirmacao) return;
 
-    const cancelarFin = window.confirm(
-      "Deseja também CANCELAR os lançamentos financeiros vinculados a esta venda?\n\n" +
-      "• Clique em OK para marcar as transações desta venda como 'Cancelado' (mantendo o histórico de auditoria).\n" +
-      "• Clique em Cancelar se preferir tratar o financeiro manualmente."
-    );
+    const cancelarFin = await confirmarAcao({
+      title: 'Cancelar lançamentos financeiros?',
+      message:
+        "Deseja também CANCELAR os lançamentos financeiros vinculados a esta venda?\n\n" +
+        "• Confirmar: marca as transações desta venda como 'Cancelado' (mantendo o histórico de auditoria).\n" +
+        "• Manter: deixa as transações financeiras para ajuste manual.",
+      confirmText: 'Cancelar lançamentos',
+      cancelText: 'Manter no financeiro',
+      variant: 'warning',
+    });
 
     setPedidos((prev) => prev.filter((p) => p.id !== id));
 
@@ -278,12 +288,14 @@ export default function Vendas() {
       const { error } = await supabase.from('vendas').update({ status: 'Cancelada' }).eq('id', id);
 
       if (error) {
-        alert(`Erro ao cancelar venda: ${error.message}`);
+        toast.error(`Erro ao cancelar venda: ${error.message}`);
         fetchPedidos({ silencioso: true });
+      } else {
+        toast.success('Venda cancelada com sucesso.');
       }
     } catch (err) {
       console.error("Erro ao cancelar venda e vínculos:", err);
-      alert(`Erro durante o cancelamento: ${err.message}`);
+      toast.error(`Erro durante o cancelamento: ${err.message}`);
       fetchPedidos({ silencioso: true });
     }
   };
@@ -349,23 +361,18 @@ export default function Vendas() {
     <>
       <div className="space-y-6 animate-fade-in relative z-0 pb-32">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div>
-            <h2 className="text-2xl font-bold text-[#0F4C81]">Gestão de Vendas</h2>
-            <p className="text-sm text-slate-500">Acompanhamento de orçamentos, pedidos e clientes.</p>
-          </div>
+          <p className="text-sm text-slate-500">Acompanhamento de orçamentos, pedidos e clientes.</p>
 
-          <div className="flex w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={abrirNovoPedido}
-              className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group"
-              title="Novo Pedido"
-            >
-              <svg className="w-6 h-6 transition-transform duration-300 group-hover:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
-              </svg>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={abrirNovoPedido}
+            className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
+            </svg>
+            Novo Pedido
+          </button>
         </div>
 
         {/* Dashboard de Resumo */}
@@ -440,7 +447,7 @@ export default function Vendas() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {isLoading ? (
-                  <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-400">A carregar dados...</td></tr>
+                  <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-500">Carregando pedidos...</td></tr>
                 ) : pedidosFiltrados.length === 0 ? (
                   <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-400">Nenhum pedido encontrado.</td></tr>
                 ) : (
@@ -499,10 +506,16 @@ export default function Vendas() {
 
                               <button
                                 type="button"
-                                onClick={() => { alert('Em breve: Geração de PDF'); setMenuAbertoId(null); }}
-                                className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
+                                disabled
+                                className="w-full text-left px-4 py-2 text-sm text-slate-400 flex items-center justify-between gap-2 cursor-not-allowed opacity-75"
+                                title="Geração de PDF do orçamento em desenvolvimento"
                               >
-                                <PrintIcon /> Imprimir Orçamento
+                                <span className="flex items-center gap-3">
+                                  <PrintIcon /> Imprimir Orçamento
+                                </span>
+                                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                  Em breve
+                                </span>
                               </button>
 
                               <div className="h-px bg-slate-100 my-1 mx-3"></div>

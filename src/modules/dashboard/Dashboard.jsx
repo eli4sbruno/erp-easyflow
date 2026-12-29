@@ -283,7 +283,7 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2 relative z-10">
-            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+            <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
               pctVendas === null || pctVendas >= 0
                 ? 'bg-green-100/80 text-green-700 border-green-200/50'
                 : 'bg-red-100/80 text-red-700 border-red-200/50'
@@ -312,7 +312,7 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2 relative z-10">
-            <span className="text-slate-400 text-[11px] font-medium">Pendentes e em andamento</span>
+            <span className="text-slate-500 text-xs font-medium">Pendentes e em andamento</span>
           </div>
           <MiniChartDecoration />
         </div>
@@ -334,7 +334,7 @@ export default function Dashboard() {
           </div>
 
           <div className="flex items-center gap-2 relative z-10">
-            <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+            <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
               (pctSaldo === null ? kpis.saldoMensal >= 0 : pctSaldo >= 0)
                 ? 'bg-green-100/80 text-green-700 border-green-200/50'
                 : 'bg-red-100/80 text-red-700 border-red-200/50'

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
+import { toast } from '@/services/feedback';
 
 // Ícones para o menu lateral
 const Icons = {
@@ -118,12 +119,12 @@ export default function Configuracoes({ onLogoUpdate }) {
     const file = e.target.files?.[0];
     if (file) {
       if (!file.type.startsWith('image/')) {
-        alert("Selecione um arquivo de imagem válido (PNG, JPG ou WebP).");
+        toast.warning("Selecione um arquivo de imagem válido (PNG, JPG ou WebP).");
         e.target.value = '';
         return;
       }
       if (file.size > 1024 * 1024) {
-        alert("A imagem é muito grande. Escolha uma logo com menos de 1MB.");
+        toast.warning("A imagem é muito grande. Escolha uma logo com menos de 1MB.");
         e.target.value = '';
         return;
       }
@@ -138,7 +139,7 @@ export default function Configuracoes({ onLogoUpdate }) {
   const handleSalvarGeral = async () => {
     if (isSaving) return;
     if (erroCarga) {
-      alert("Recarregue a página antes de salvar para não sobrescrever os dados existentes da empresa.");
+      toast.warning("Recarregue a página antes de salvar para não sobrescrever os dados existentes da empresa.");
       return;
     }
 
@@ -148,7 +149,7 @@ export default function Configuracoes({ onLogoUpdate }) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
-        alert("Sessão expirada.");
+        toast.error("Sessão expirada. Faça login novamente.");
         return;
       }
 
@@ -169,28 +170,25 @@ export default function Configuracoes({ onLogoUpdate }) {
       const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
 
       if (error) {
-        console.error('Erro ao guardar configurações:', error);
-        alert(`Erro do banco de dados: ${error.message || error.details}`);
+        console.error('Erro ao salvar configurações:', error);
+        toast.error(`Erro do banco de dados: ${error.message || error.details}`);
       } else {
         setMensagemSucesso(true);
+        toast.success('Configurações salvas com sucesso!');
         if (onLogoUpdate) onLogoUpdate(logoPreview);
         if (sucessoTimeoutRef.current) clearTimeout(sucessoTimeoutRef.current);
         sucessoTimeoutRef.current = setTimeout(() => setMensagemSucesso(false), 3000);
       }
     } catch (err) {
       console.error('Erro inesperado ao salvar configurações:', err);
-      alert(`Erro inesperado: ${err.message}`);
+      toast.error(`Erro inesperado: ${err.message}`);
     } finally {
       setIsSaving(false);
     }
   };
 
-  const handleFuncaoInativa = () => {
-    alert("Função em desenvolvimento.\n\nA emissão de notas fiscais e a integração bancária automática estarão disponíveis na próxima atualização do sistema.");
-  };
-
   if (isLoading) {
-    return <div className="p-8 text-center text-slate-500 font-medium">A carregar configurações...</div>;
+    return <div className="p-8 text-center text-slate-500 font-medium">Carregando configurações...</div>;
   }
 
   const menuConfig = [
@@ -201,10 +199,9 @@ export default function Configuracoes({ onLogoUpdate }) {
   return (
     <div className="space-y-8 animate-fade-in max-w-[1200px] mx-auto pb-20">
       
-      {/* CABEÇALHO */}
+      {/* SUBCABEÇALHO */}
       <div>
-        <h1 className="text-3xl font-bold text-slate-800 tracking-tight">Configurações do Sistema</h1>
-        <p className="text-slate-500 font-medium mt-2 text-sm">Faça a gestão dos dados da sua empresa e preferências de cada módulo.</p>
+        <p className="text-slate-500 font-medium text-sm">Gerencie os dados da sua empresa e as preferências de cada módulo.</p>
       </div>
 
       {erroCarga && (
@@ -393,16 +390,17 @@ export default function Configuracoes({ onLogoUpdate }) {
                   {mensagemSucesso && (
                     <span className="text-[#1B9C85] font-bold flex items-center gap-2 animate-fade-in text-sm bg-green-50 px-3 py-1.5 rounded-lg border border-green-100">
                       <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7"></path></svg>
-                      Configurações guardadas!
+                      Configurações salvas!
                     </span>
                   )}
                 </div>
                 <button 
+                  type="button"
                   onClick={handleSalvarGeral}
                   disabled={isSaving}
-                  className="px-8 py-3 bg-[#0F4C81] text-white font-bold hover:bg-[#0a3863] rounded-xl shadow-md active:scale-95 transition-all disabled:opacity-70 flex items-center gap-2"
+                  className="px-6 py-2.5 bg-[#0F4C81] text-white font-bold hover:bg-[#0a3863] rounded-xl shadow-sm active:scale-95 transition-all disabled:opacity-70 flex items-center gap-2 text-sm"
                 >
-                  {isSaving ? 'A guardar...' : 'Guardar Alterações'}
+                  {isSaving ? 'Salvando...' : 'Salvar Alterações'}
                 </button>
               </div>
             </div>
@@ -415,21 +413,27 @@ export default function Configuracoes({ onLogoUpdate }) {
             <div className="space-y-6 animate-fade-in">
               
               {/* 1. Configurações Fiscais */}
-              <div className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-slate-50 overflow-hidden relative">
-                <div className="p-8 pb-4">
-                  <h3 className="text-xl font-bold text-slate-800">Configurações Fiscais (NFe/NFS-e)</h3>
+              <div className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-slate-100 overflow-hidden">
+                <div className="p-8 pb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xl font-bold text-slate-800">Configurações Fiscais (NFe/NFS-e)</h3>
+                    <p className="text-xs text-slate-500 mt-1">Emissão de notas fiscais prevista para as próximas atualizações.</p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                    Em breve
+                  </span>
                 </div>
-                <div className="p-8 pt-4 grid grid-cols-1 md:grid-cols-2 gap-6 opacity-60 pointer-events-none">
+                <div className="p-8 pt-4 grid grid-cols-1 md:grid-cols-2 gap-6 opacity-55 select-none pointer-events-none">
                   <div>
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Certificado Digital (A1)</label>
                     <div className="flex gap-2">
-                      <input type="text" placeholder="Nenhum arquivo selecionado" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-500 font-medium cursor-not-allowed" readOnly />
-                      <button className="px-5 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold">Upload</button>
+                      <input type="text" placeholder="Nenhum arquivo selecionado" className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-500 font-medium cursor-not-allowed" readOnly disabled />
+                      <button type="button" disabled className="px-5 py-3 bg-slate-100 text-slate-500 rounded-xl font-bold">Upload</button>
                     </div>
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Senha do Certificado</label>
-                    <input type="password" value="******" readOnly className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-not-allowed" />
+                    <input type="password" value="******" readOnly disabled className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-not-allowed" />
                   </div>
                   <div className="md:col-span-2">
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Regime Tributário</label>
@@ -438,17 +442,20 @@ export default function Configuracoes({ onLogoUpdate }) {
                     </select>
                   </div>
                 </div>
-                
-                {/* Sobreposição Transparente para Capturar o Clique */}
-                <div className="absolute inset-0 z-10 cursor-pointer" onClick={handleFuncaoInativa} title="Função em breve"></div>
               </div>
 
               {/* 2. Configurações Bancárias */}
-              <div className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-slate-50 overflow-hidden relative">
-                <div className="p-8 pb-4">
-                  <h3 className="text-xl font-bold text-slate-800">Integração Bancária (PIX/Boletos)</h3>
+              <div className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-slate-100 overflow-hidden">
+                <div className="p-8 pb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xl font-bold text-slate-800">Integração Bancária (PIX/Boletos)</h3>
+                    <p className="text-xs text-slate-500 mt-1">Cobrança automática por PIX e boleto prevista para as próximas atualizações.</p>
+                  </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                    Em breve
+                  </span>
                 </div>
-                <div className="p-8 pt-4 grid grid-cols-1 md:grid-cols-2 gap-6 opacity-60 pointer-events-none">
+                <div className="p-8 pt-4 grid grid-cols-1 md:grid-cols-2 gap-6 opacity-55 select-none pointer-events-none">
                   <div>
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Gateway de Pagamento</label>
                     <select disabled className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-not-allowed">
@@ -457,18 +464,15 @@ export default function Configuracoes({ onLogoUpdate }) {
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">Token de Acesso (API Key)</label>
-                    <input type="text" placeholder="Insira o seu token de integração" readOnly className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-not-allowed" />
+                    <input type="text" placeholder="Insira o seu token de integração" readOnly disabled className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-700 font-medium cursor-not-allowed" />
                   </div>
                 </div>
 
-                <div className="p-6 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end opacity-60 pointer-events-none">
-                  <button className="px-8 py-3 bg-slate-300 text-white font-bold rounded-xl shadow-md">
-                    Guardar Configurações Financeiras
+                <div className="p-6 border-t border-slate-100 bg-slate-50/50 flex items-center justify-end opacity-55 pointer-events-none">
+                  <button type="button" disabled className="px-6 py-2.5 bg-slate-300 text-white font-bold rounded-xl text-sm cursor-not-allowed">
+                    Salvar Configurações Financeiras
                   </button>
                 </div>
-                
-                {/* Sobreposição Transparente para Capturar o Clique */}
-                <div className="absolute inset-0 z-10 cursor-pointer" onClick={handleFuncaoInativa} title="Função em breve"></div>
               </div>
 
             </div>

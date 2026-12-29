@@ -15,6 +15,8 @@ import Configuracoes from "@/modules/configuracoes/Configuracoes";
 
 // 2. Import do nosso novo Layout (que já contém Sidebar e Header)
 import MainLayout from "@/components/common/MainLayout";
+import ErrorBoundary from "@/components/common/ErrorBoundary";
+import FeedbackHost from "@/components/common/FeedbackHost";
 
 const PRODUCAO_ATIVA = true;
 
@@ -57,13 +59,13 @@ export default function App() {
     setIsRecoveryMode(false);
   };
 
-  // Ecrã de Loading Inicial
+  // Tela de Loading Inicial
   if (isCheckingSession) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[#F5F7FA]">
-        <div className="flex flex-col items-center gap-4 text-slate-400">
+        <div className="flex flex-col items-center gap-4 text-slate-500">
           <div className="w-12 h-12 border-4 border-slate-200 border-t-[#0F4C81] rounded-full animate-spin"></div>
-          <p className="font-medium">A carregar o sistema...</p>
+          <p className="font-medium">Carregando o sistema...</p>
         </div>
       </div>
     );
@@ -71,15 +73,20 @@ export default function App() {
 
   if (isRecoveryMode) {
     return (
-      <Login
-        isRecoveryMode={true}
-        onRecoveryDone={() => setIsRecoveryMode(false)}
-      />
+      <ErrorBoundary>
+        <FeedbackHost />
+        <Login
+          isRecoveryMode={true}
+          onRecoveryDone={() => setIsRecoveryMode(false)}
+        />
+      </ErrorBoundary>
     );
   }
 
   return (
-    <Router>
+    <ErrorBoundary>
+      <FeedbackHost />
+      <Router>
       <Routes>
         {/* Rota Pública: Tela de Login */}
         <Route
@@ -119,6 +126,7 @@ export default function App() {
         {/* Rota Fallback para URLs inexistentes */}
         <Route path="*" element={<Navigate to={session ? "/dashboard" : "/login"} replace />} />
       </Routes>
-    </Router>
+      </Router>
+    </ErrorBoundary>
   );
 }

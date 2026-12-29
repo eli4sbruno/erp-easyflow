@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
+import { toast } from "@/services/feedback";
 
 // Ícones
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
@@ -184,17 +185,17 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
       const { data: { user } } = await supabase.auth.getUser();
 
       if (!user) {
-        alert("Sessão expirada. Faça login novamente.");
+        toast.error("Sessão expirada. Faça login novamente.");
         return;
       }
       const permitirZero = Boolean(dadosIniciais?.permitirValorZero && valorTotalNum === 0);
       if (!entidade.trim() || !categoria || (!permitirZero && valorTotalNum <= 0)) {
-        alert("Preencha cliente/fornecedor, um valor maior que zero e o plano de contas.");
+        toast.warning("Preencha cliente/fornecedor, um valor maior que zero e o plano de contas.");
         return;
       }
 
       if (valorRestante < 0) {
-        alert("A soma dos pagamentos parciais excede o valor esperado. Remova ou ajuste os pagamentos.");
+        toast.warning("A soma dos pagamentos parciais excede o valor esperado. Remova ou ajuste os pagamentos.");
         return;
       }
 
@@ -239,7 +240,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
           if (valorInputNum >= valorRestante) {
             pagamentosFinais.push({ forma: formaPagamento, valor: valorRestante });
           } else {
-            alert("O valor inserido é menor que o saldo restante. Clique em 'Adicionar Pagamento Parcial' ou corrija o valor.");
+            toast.warning("O valor inserido é menor que o saldo restante. Clique em 'Adicionar Pagamento Parcial' ou corrija o valor.");
             return;
           }
         }
@@ -289,7 +290,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
 
       if (error) {
         console.error('Erro ao salvar no banco:', error);
-        alert(`Erro no banco de dados: ${error.message}`);
+        toast.error(`Erro no banco de dados: ${error.message}`);
         return;
       }
 
@@ -299,7 +300,7 @@ export default function ModalPagamento({ isOpen, onClose, onSuccess, dadosInicia
       onClose();
     } catch (err) {
       console.error('Erro ao concluir faturamento:', err);
-      alert(`Erro ao concluir faturamento: ${err.message}`);
+      toast.error(`Erro ao concluir faturamento: ${err.message}`);
     } finally {
       faturandoRef.current = false;
       setIsProcessing(false);

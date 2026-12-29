@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import ModalNovoCliente from '@/modules/clientes/components/ModalNovoCliente';
 import ModalPagamento from '@/modules/financeiro/components/ModalPagamento';
 import { supabase } from '@/supabaseClient';
+import { toast } from '@/services/feedback';
 
 // --- Ícones ---
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
@@ -290,11 +291,11 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   };
 
   const adicionarItem = () => {
-    if (!novoItemDesc.trim() || !String(novoItemValor).trim()) return alert('Preencha descrição e valor.');
+    if (!novoItemDesc.trim() || !String(novoItemValor).trim()) { toast.warning('Preencha descrição e valor.'); return; }
     const valorTratado = parseMoedaStrict(novoItemValor);
-    if (!Number.isFinite(valorTratado) || valorTratado < 0) return alert('Valor unitário inválido.');
+    if (!Number.isFinite(valorTratado) || valorTratado < 0) { toast.warning('Valor unitário inválido.'); return; }
     const qtdNum = Number(novoItemQtd);
-    if (!Number.isFinite(qtdNum) || qtdNum <= 0) return alert('Informe uma quantidade maior que zero.');
+    if (!Number.isFinite(qtdNum) || qtdNum <= 0) { toast.warning('Informe uma quantidade maior que zero.'); return; }
 
     const carrinhoNovo = [...itensPedido, {
       id: Date.now(),
@@ -339,10 +340,10 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   };
 
   const proximaEtapa = () => {
-    if (etapaAtual === 1 && itensPedido.length === 0) return alert('Adicione pelo menos um item ao pedido.');
-    if (etapaAtual === 2 && !clienteBusca.trim()) return alert('O nome do cliente é obrigatório.');
-    if (etapaAtual === 2 && gerarOSVinculada && !osDescricao.trim()) return alert('Preencha os Detalhes da Ordem de Serviço ou desmarque a opção.');
-    if (etapaAtual === 2 && metodoEntrega !== 'Balcão' && !enderecoEntrega.trim()) return alert('Preencha o endereço de entrega.');
+    if (etapaAtual === 1 && itensPedido.length === 0) { toast.warning('Adicione pelo menos um item ao pedido.'); return; }
+    if (etapaAtual === 2 && !clienteBusca.trim()) { toast.warning('O nome do cliente é obrigatório.'); return; }
+    if (etapaAtual === 2 && gerarOSVinculada && !osDescricao.trim()) { toast.warning('Preencha os Detalhes da Ordem de Serviço ou desmarque a opção.'); return; }
+    if (etapaAtual === 2 && metodoEntrega !== 'Balcão' && !enderecoEntrega.trim()) { toast.warning('Preencha o endereço de entrega.'); return; }
     setEtapaAtual(etapaAtual + 1);
   };
 
@@ -442,7 +443,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
       } = await supabase.auth.getUser();
 
       if (!user) {
-        alert('Erro: Sessão não encontrada. Faça login novamente.');
+        toast.error('Sessão não encontrada. Faça login novamente.');
         return;
       }
 
@@ -452,7 +453,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         const jaCobrado = await verificarCobrancaExistente(currentId);
         if (jaCobrado) {
           setJaPossuiCobranca(true);
-          alert('Este pedido já possui lançamento financeiro ativo. Use "Salvar Alterações" ou estorne o lançamento anterior antes de cobrar novamente.');
+          toast.warning('Este pedido já possui lançamento financeiro ativo. Use "Salvar Alterações" ou estorne o lançamento anterior antes de cobrar novamente.');
           return;
         }
       }
@@ -474,7 +475,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           .single();
 
         if (erroCli) {
-          alert(`Erro ao cadastrar cliente: ${erroCli.message}`);
+          toast.error(`Erro ao cadastrar cliente: ${erroCli.message}`);
           return;
         }
         if (novoCli) {
@@ -530,7 +531,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
             .eq('venda_id', currentId);
 
           if (erroItensAntigos) {
-            alert(`Erro ao consultar itens anteriores: ${erroItensAntigos.message}`);
+            toast.error(`Erro ao consultar itens anteriores: ${erroItensAntigos.message}`);
             return;
           }
           itensAntigosParaEstorno = itensAntigos || [];
@@ -543,7 +544,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           .select()
           .single();
         if (error) {
-          alert(`Erro do Banco: ${error.message}`);
+          toast.error(`Erro do banco de dados: ${error.message}`);
           return;
         }
         vendaSalva = data;
@@ -562,7 +563,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
               p_observacao: `Estorno por edição do pedido ${formatarNumeroPedido(pedidoSelecionado || vendaGerada)}`,
             });
             if (erroEstorno && !String(erroEstorno.message || '').toLowerCase().includes('duplicate')) {
-              alert(`Erro ao estornar estoque anterior: ${erroEstorno.message}`);
+              toast.error(`Erro ao estornar estoque anterior: ${erroEstorno.message}`);
               return;
             }
           }
@@ -574,7 +575,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           .eq('venda_id', currentId);
 
         if (erroDeleteItens) {
-          alert(`Erro ao atualizar itens anteriores da venda: ${erroDeleteItens.message}`);
+          toast.error(`Erro ao atualizar itens anteriores da venda: ${erroDeleteItens.message}`);
           return;
         }
       } else {
@@ -584,7 +585,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           .select()
           .single();
         if (error) {
-          alert(`Erro do Banco: ${error.message}`);
+          toast.error(`Erro do banco de dados: ${error.message}`);
           return;
         }
         vendaSalva = data;
@@ -607,7 +608,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           .insert(payloadItens);
 
         if (erroItens) {
-          alert(`Erro ao salvar itens da venda: ${erroItens.message}`);
+          toast.error(`Erro ao salvar itens da venda: ${erroItens.message}`);
           return;
         }
 
@@ -646,7 +647,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
           const { error: errorOS } = await supabase.from('producao').insert([novaOS]);
           if (errorOS) {
             console.error('Aviso: Falha ao gerar a O.S vinculada.', errorOS);
-            alert(`Pedido salvo, mas houve erro ao gerar a O.S vinculada: ${errorOS.message}`);
+            toast.warning(`Pedido salvo, mas houve erro ao gerar a O.S vinculada: ${errorOS.message}`);
           }
         }
       }
@@ -658,7 +659,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
         propOnClose();
       }
     } catch (err) {
-      alert(`Erro ao finalizar pedido: ${err.message}`);
+      toast.error(`Erro ao finalizar pedido: ${err.message}`);
     } finally {
       salvandoRef.current = false;
       setIsSaving(false);
@@ -727,7 +728,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
-                  <table className="w-full text-left text-sm text-slate-600">
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[520px] text-left text-sm text-slate-600">
                     <thead className="bg-slate-50 text-slate-500 text-xs uppercase font-semibold border-b border-slate-200">
                       <tr>
                         <th className="px-5 py-4">Item</th>
@@ -757,7 +759,8 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                         ))
                       )}
                     </tbody>
-                  </table>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from "@/supabaseClient";
+import { toast } from "@/services/feedback";
 
 // Importações dos modais existentes
 import ModalNovaOS from "@/modules/producao/components/ModalNovaOS";
@@ -121,20 +122,20 @@ export default function ModalPerfilCliente({ isOpen, cliente, onClose }) {
         setStatusSalvo(true);
         setTimeout(() => setStatusSalvo(false), 2000);
       } else {
-        alert("Erro ao salvar anotação.");
+        toast.error("Erro ao salvar anotação.");
       }
     }
   };
 
   const handleSalvarInteracao = async () => {
     if (isSavingInteracao) return;
-    if (!novaInteracao.titulo.trim()) return alert("Dê um título para a interação.");
+    if (!novaInteracao.titulo.trim()) { toast.warning("Dê um título para a interação."); return; }
 
     setIsSavingInteracao(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
-        alert("Sessão expirada. Faça login novamente.");
+        toast.error("Sessão expirada. Faça login novamente.");
         return;
       }
 
@@ -152,10 +153,10 @@ export default function ModalPerfilCliente({ isOpen, cliente, onClose }) {
         setIsAddingInteracao(false);
         fetchHistorico(cliente.id);
       } else {
-        alert(`Erro ao salvar interação: ${error.message}`);
+        toast.error(`Erro ao salvar interação: ${error.message}`);
       }
     } catch (err) {
-      alert(`Erro inesperado: ${err.message}`);
+      toast.error(`Erro inesperado: ${err.message}`);
     } finally {
       setIsSavingInteracao(false);
     }

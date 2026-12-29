@@ -6,6 +6,7 @@ import ModalHistoricoProduto from "./components/ModalHistoricoProduto";
 import { ReposicaoTab } from "./components/ReposicaoTab";
 import GraficosEstoque from "./components/GraficosEstoque";
 import { HistoricoMovimentacoesTab } from "./components/HistoricoMovimentacoesTab";
+import { toast, confirmarAcao } from "@/services/feedback";
 
 // Ícones
 const MenuIcon = () => (
@@ -240,9 +241,12 @@ export default function Estoque() {
 
   const inativarProduto = async (produto) => {
     if (inativandoId) return;
-    const confirmacao = window.confirm(
-      `Tem certeza que deseja inativar o item "${produto.nome}" do sistema?\nO estoque será zerado no ledger e ele não aparecerá mais em novas vendas.`
-    );
+    const confirmacao = await confirmarAcao({
+      title: 'Inativar item do estoque',
+      message: `Tem certeza que deseja inativar o item "${produto.nome}" do sistema?\nO estoque será zerado no ledger e ele não aparecerá mais em novas vendas.`,
+      confirmText: 'Sim, inativar',
+      variant: 'danger',
+    });
     if (!confirmacao) return;
 
     setInativandoId(produto.id);
@@ -269,7 +273,7 @@ export default function Estoque() {
 
         if (ledgerError) {
           console.error("Erro ao registrar baixa de estoque:", ledgerError);
-          alert(`Erro ao dar baixa no estoque do item: ${ledgerError.message}`);
+          toast.error(`Erro ao dar baixa no estoque do item: ${ledgerError.message}`);
           return;
         }
       }
@@ -281,14 +285,15 @@ export default function Estoque() {
 
       if (updateError) {
         console.error("Erro ao inativar item:", updateError);
-        alert(`Erro ao inativar o item: ${updateError.message}`);
+        toast.error(`Erro ao inativar o item: ${updateError.message}`);
         return;
       }
 
+      toast.success(`Item "${produto.nome}" inativado com sucesso.`);
       await fetchProdutos({ silencioso: true });
     } catch (err) {
       console.error("Erro inesperado ao inativar item:", err);
-      alert("Erro inesperado ao inativar o item.");
+      toast.error("Erro inesperado ao inativar o item.");
     } finally {
       setInativandoId(null);
       setMenuAbertoId(null);
@@ -350,21 +355,19 @@ export default function Estoque() {
   });
 
   return (
-    <div className="p-6 pb-32">
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h2 className="text-2xl font-bold text-[#0F4C81]">Controle de Estoque</h2>
-          <p className="text-slate-500">Gerencie seus materiais, produtos e cadastro completo</p>
-        </div>
+    <div className="pb-32 animate-fade-in">
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
+        <p className="text-sm text-slate-500">Gerencie seus materiais, produtos, movimentações e reposição.</p>
 
         <button
+          type="button"
           onClick={abrirCriacao}
-          className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group shrink-0"
-          title="Novo Item"
+          className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
         >
-          <svg className="w-6 h-6 transition-transform duration-300 group-hover:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
           </svg>
+          Novo Item
         </button>
       </div>
 

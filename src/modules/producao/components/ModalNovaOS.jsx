@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/supabaseClient';
 import Modal from '@/components/modals/Modal';
 import ModalNovoCliente from '@/modules/clientes/components/ModalNovoCliente';
+import { toast } from '@/services/feedback';
 
 // --- Ícones ---
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
@@ -179,9 +180,9 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
   };
 
   const adicionarItemCusto = () => {
-    if (!novoItemDesc.trim()) return alert('Preencha a descrição do material.');
+    if (!novoItemDesc.trim()) { toast.warning('Preencha a descrição do material.'); return; }
     const qtdNum = Number(novoItemQtd);
-    if (!Number.isFinite(qtdNum) || qtdNum <= 0) return alert('Quantidade inválida.');
+    if (!Number.isFinite(qtdNum) || qtdNum <= 0) { toast.warning('Quantidade inválida.'); return; }
 
     setItensCusto((prev) => [
       ...prev,
@@ -281,7 +282,8 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
     if (salvandoRef.current || isSaving) return;
 
     if (!solicitanteNome.trim() || !descricaoSolicitacao.trim()) {
-      return alert('Preencha o Nome do Solicitante e a Descrição do que será feito.');
+      toast.warning('Preencha o Nome do Solicitante e a Descrição do que será feito.');
+      return;
     }
 
     salvandoRef.current = true;
@@ -293,7 +295,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
       } = await supabase.auth.getUser();
 
       if (!user) {
-        alert('Sessão expirada. Faça login novamente.');
+        toast.error('Sessão expirada. Faça login novamente.');
         return;
       }
 
@@ -330,7 +332,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
           .single();
 
         if (error) {
-          alert(`Falha ao atualizar a O.S: ${error.message}`);
+          toast.error(`Falha ao atualizar a O.S: ${error.message}`);
           return;
         }
         osSalva = data;
@@ -357,7 +359,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
           .single();
 
         if (error) {
-          alert(`Falha ao salvar a O.S: ${error.message}`);
+          toast.error(`Falha ao salvar a O.S: ${error.message}`);
           return;
         }
         osSalva = data;
@@ -375,7 +377,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
       if (onSuccess) onSuccess();
     } catch (err) {
       console.error('Erro ao processar estoque da O.S:', err);
-      alert(`O.S salva, mas houve aviso no estoque: ${err.message}`);
+      toast.warning(`O.S salva, mas houve aviso no estoque: ${err.message}`);
       onClose();
       if (onSuccess) onSuccess();
     } finally {
@@ -573,7 +575,8 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
               </div>
 
               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-                <table className="w-full text-left text-sm text-slate-600">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm text-slate-600">
                   <thead className="bg-slate-50 text-slate-500 text-xs uppercase font-semibold border-b border-slate-200">
                     <tr>
                       <th className="px-5 py-4">Material Utilizado</th>
@@ -620,7 +623,8 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
                       ))
                     )}
                   </tbody>
-                </table>
+                  </table>
+                </div>
               </div>
             </div>
 

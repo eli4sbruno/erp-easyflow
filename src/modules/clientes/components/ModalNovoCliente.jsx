@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
+import { toast } from "@/services/feedback";
 
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
 const UserAddIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z"></path></svg>;
@@ -78,7 +79,7 @@ export default function ModalNovoCliente({ isOpen, onClose, onSuccess, clientePa
           setCidadeUf(`${data.localidade} - ${data.uf}`);
           document.getElementById('campo-numero')?.focus();
         } else {
-          alert("CEP não encontrado. Por favor, preencha o endereço manualmente.");
+          toast.warning("CEP não encontrado. Por favor, preencha o endereço manualmente.");
         }
       } catch (error) {
         if (error.name !== 'AbortError') {
@@ -94,7 +95,7 @@ export default function ModalNovoCliente({ isOpen, onClose, onSuccess, clientePa
     if (salvandoRef.current || isSaving) return;
 
     if (!nome.trim() || !telefone.trim()) {
-      alert("Por favor, preencha pelo menos o Nome e o WhatsApp do cliente.");
+      toast.warning("Por favor, preencha pelo menos o Nome e o WhatsApp do cliente.");
       return;
     }
 
@@ -105,7 +106,7 @@ export default function ModalNovoCliente({ isOpen, onClose, onSuccess, clientePa
       const { data: { user } } = await supabase.auth.getUser();
 
       if (!user) {
-        alert("Sessão expirada. Faça login novamente.");
+        toast.error("Sessão expirada. Faça login novamente.");
         return;
       }
 
@@ -137,14 +138,14 @@ export default function ModalNovoCliente({ isOpen, onClose, onSuccess, clientePa
 
       if (error) {
         console.error("Erro ao salvar cliente:", error);
-        alert(`Ocorreu um erro ao salvar o cliente: ${error.message}`);
+        toast.error(`Ocorreu um erro ao salvar o cliente: ${error.message}`);
       } else {
         if (onSuccess) onSuccess();
         handleFechar();
       }
     } catch (err) {
       console.error("Erro inesperado ao salvar cliente:", err);
-      alert(`Erro inesperado: ${err.message}`);
+      toast.error(`Erro inesperado: ${err.message}`);
     } finally {
       salvandoRef.current = false;
       setIsSaving(false);

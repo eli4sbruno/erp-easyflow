@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { supabase } from "@/supabaseClient";
 import Modal from "@/components/modals/Modal";
+import { toast } from "@/services/feedback";
 
 export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemParaEditar }) {
   // Identificação
@@ -92,12 +93,12 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
     const isServico = categoria === "Serviço";
 
     if (!nome.trim()) {
-      alert("Informe o nome do produto ou serviço.");
+      toast.warning("Informe o nome do produto ou serviço.");
       return;
     }
 
     if (!isServico && ((!itemParaEditar && quantidade === "") || estoqueMinimo === "")) {
-      alert("Preencha o estoque inicial e o estoque mínimo.");
+      toast.warning("Preencha o estoque inicial e o estoque mínimo.");
       return;
     }
 
@@ -108,23 +109,23 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
     const qtdInicial = !itemParaEditar && !isServico ? parseFloat(quantidade) : 0;
 
     if (!Number.isFinite(custoNum) || custoNum < 0) {
-      alert("Informe um custo médio válido (maior ou igual a zero).");
+      toast.warning("Informe um custo médio válido (maior ou igual a zero).");
       return;
     }
     if (!Number.isFinite(precoNum) || precoNum < 0) {
-      alert("Informe um preço de venda válido (maior ou igual a zero).");
+      toast.warning("Informe um preço de venda válido (maior ou igual a zero).");
       return;
     }
     if (!isServico && (!Number.isFinite(estMinNum) || estMinNum < 0)) {
-      alert("Informe um estoque mínimo válido (maior ou igual a zero).");
+      toast.warning("Informe um estoque mínimo válido (maior ou igual a zero).");
       return;
     }
     if (estMaxNum !== null && (!Number.isFinite(estMaxNum) || estMaxNum < 0)) {
-      alert("Informe um estoque máximo válido (maior ou igual a zero).");
+      toast.warning("Informe um estoque máximo válido (maior ou igual a zero).");
       return;
     }
     if (!itemParaEditar && !isServico && (!Number.isFinite(qtdInicial) || qtdInicial < 0)) {
-      alert("Informe uma quantidade inicial válida (maior ou igual a zero).");
+      toast.warning("Informe uma quantidade inicial válida (maior ou igual a zero).");
       return;
     }
 
@@ -171,7 +172,7 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
             p_observacao: "Zeramento de estoque (Item Inativado na Edição)",
           });
           if (ledgerInatErr) {
-            alert(`Erro ao zerar estoque no ledger antes de inativar: ${ledgerInatErr.message}`);
+            toast.error(`Erro ao zerar estoque no ledger antes de inativar: ${ledgerInatErr.message}`);
             return;
           }
         }
@@ -207,14 +208,14 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
 
           if (ledgerError) {
             console.error("Erro ao gravar saldo inicial no ledger:", ledgerError);
-            alert(`Produto cadastrado, mas houve erro ao lançar o saldo inicial no estoque: ${ledgerError.message}`);
+            toast.warning(`Produto cadastrado, mas houve erro ao lançar o saldo inicial no estoque: ${ledgerError.message}`);
           }
         }
       }
 
       if (error) {
         console.error("Erro ao salvar no Supabase:", error);
-        alert(`Falha ao salvar o item: ${error.message}`);
+        toast.error(`Falha ao salvar o item: ${error.message}`);
         return;
       }
 
@@ -222,7 +223,7 @@ export default function ModalNovoItemEstoque({ isOpen, onClose, onSuccess, itemP
       onClose();
     } catch (err) {
       console.error("Erro inesperado ao salvar item:", err);
-      alert(`Erro inesperado ao salvar item: ${err.message}`);
+      toast.error(`Erro inesperado ao salvar item: ${err.message}`);
     } finally {
       setIsSubmitting(false);
     }

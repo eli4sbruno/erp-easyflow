@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/supabaseClient';
 import ModalPagamento from '@/modules/financeiro/components/ModalPagamento';
 import ImprimirReciboPDV from './ImprimirReciboPDV';
+import { toast, confirmarAcao } from '@/services/feedback';
 
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
 const TrashIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>;
@@ -115,7 +116,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       if (isCategoriaServico(item.categoria) || item.permitir_saldo_negativo) continue;
       const saldoDisp = Number(item.quantidade_atual ?? 0);
       if (Number(item.quantidade || 0) > saldoDisp) {
-        alert(`Estoque insuficiente para "${item.nome}". Disponível: ${saldoDisp} ${item.unidade_medida || 'un'}.`);
+        toast.warning(`Estoque insuficiente para "${item.nome}". Disponível: ${saldoDisp} ${item.unidade_medida || 'un'}.`);
         return;
       }
     }
@@ -159,14 +160,20 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             return;
           }
           if (carrinho.length > 0) {
-            if (window.confirm('Deseja cancelar a venda atual e limpar o carrinho?')) {
+            confirmarAcao({
+              title: 'Limpar carrinho do PDV',
+              message: 'Deseja cancelar a venda atual e limpar o carrinho?',
+              confirmText: 'Sim, limpar',
+              variant: 'warning',
+            }).then((confirmado) => {
+              if (!confirmado) return;
               setCarrinho([]);
               setDescontoStr('');
               setBusca('');
               setSugestoes([]);
               setShowSugestoes(false);
               buscaInputRef.current?.focus();
-            }
+            });
           } else {
             resetPDV();
             onClose();
@@ -256,7 +263,7 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
       if (encontrados.length > 0) {
         selecionarSugestao(encontrados[0]);
       } else {
-        alert('Produto não encontrado ou inativo!');
+        toast.warning('Produto não encontrado ou inativo!');
       }
     }
   };
@@ -523,8 +530,8 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
                   </span>
                 </div>
 
-                <div className="overflow-y-auto flex-1">
-                  <table className="w-full text-left text-sm text-slate-600">
+                <div className="overflow-y-auto overflow-x-auto flex-1">
+                  <table className="w-full min-w-[600px] text-left text-sm text-slate-600">
                     <thead className="bg-slate-50/80 text-slate-500 text-xs font-semibold uppercase border-b border-slate-200/80 sticky top-0 z-10">
                       <tr>
                         <th className="px-4 py-3 w-12 text-center">#</th>
@@ -738,7 +745,10 @@ export default function ModalPDV({ isOpen, onClose, onSuccess }) {
             cliente: cliente,
             cliente_id: clienteId,
             valor: total,
-            descricao: `Venda Rápida (PDV) - ${carrinho.reduce((acc, item) => acc + item.quantidade, 0)} Itens`,
+            descricao: (() => {
+              const qtdTotal = carrinho.reduce((acc, item) => acc + item.quantidade, 0);
+              return `Venda Rápida (PDV) - ${qtdTotal} ${qtdTotal === 1 ? 'Item' : 'Itens'}`;
+            })(),
             condicao_pagamento: 'avista',
             bloquearTipo: true,
             centro_custo: 'Vendas',

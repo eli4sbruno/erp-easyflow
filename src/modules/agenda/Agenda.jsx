@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
+import { toast } from "@/services/feedback";
 
 const formatarDataLocalISO = (data) => {
   const ano = data.getFullYear();
@@ -184,13 +185,13 @@ export default function Agenda() {
   // --- NOVO EVENTO MANUAL ---
   const salvarEvento = async () => {
     if (isSaving) return;
-    if (!novoTitulo.trim() || !novaData) return alert("Título e data são obrigatórios.");
+    if (!novoTitulo.trim() || !novaData) { toast.warning("Título e data são obrigatórios."); return; }
 
     setIsSaving(true);
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) {
-        alert("Sessão expirada. Faça login novamente.");
+        toast.error("Sessão expirada. Faça login novamente.");
         return;
       }
 
@@ -206,7 +207,7 @@ export default function Agenda() {
       const { error } = await supabase.from('agenda_eventos').insert([novo]);
 
       if (error) {
-        alert(`Erro ao salvar o evento: ${error.message}`);
+        toast.error(`Erro ao salvar o evento: ${error.message}`);
       } else {
         setIsModalOpen(false);
         setNovoTitulo('');
@@ -217,7 +218,7 @@ export default function Agenda() {
         fetchDadosAgenda();
       }
     } catch (err) {
-      alert(`Erro inesperado ao salvar evento: ${err.message}`);
+      toast.error(`Erro inesperado ao salvar evento: ${err.message}`);
     } finally {
       setIsSaving(false);
     }

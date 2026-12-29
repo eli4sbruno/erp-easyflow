@@ -45,8 +45,10 @@ export default function Header({ setMobileOpen }) {
       <header className="h-16 bg-white shadow-sm flex items-center justify-between px-4 md:px-8 border-b border-slate-200 z-30 shrink-0 print:hidden">
         <div className="flex items-center gap-4">
           <button 
+            type="button"
             onClick={() => setMobileOpen(true)}
-            className="md:hidden text-slate-600 hover:text-[#0F4C81]"
+            aria-label="Abrir menu de navegação"
+            className="md:hidden text-slate-600 hover:text-[#0F4C81] p-1.5 rounded-lg hover:bg-slate-100 transition-colors"
           >
             <Icons.Menu />
           </button>
@@ -65,7 +67,10 @@ export default function Header({ setMobileOpen }) {
           </button>
 
           <button 
+            type="button"
             onClick={() => setShowPDV(true)}
+            aria-label="Abrir Caixa Rápido (PDV)"
+            title="Abrir Frente de Caixa (F12)"
             className="sm:hidden flex items-center justify-center w-9 h-9 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-lg shadow-sm transition-colors active:scale-95"
           >
             <CartIcon />

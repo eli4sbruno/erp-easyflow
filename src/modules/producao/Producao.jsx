@@ -3,6 +3,7 @@ import { supabase } from "@/supabaseClient";
 import ModalNovaOS from "@/modules/producao/components/ModalNovaOS";
 import ImprimirOS from "@/modules/producao/components/ImprimirOS";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
+import { toast, confirmarAcao } from "@/services/feedback";
 
 const isCategoriaServico = (cat) => {
   const norm = String(cat || "").trim().toLowerCase();
@@ -201,9 +202,13 @@ export default function Producao() {
       return;
     }
 
-    const confirmacao = window.confirm(
-      "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para manter o histórico e estornar materiais do ledger quando aplicável."
-    );
+    const confirmacao = await confirmarAcao({
+      title: 'Cancelar Ordem de Serviço',
+      message:
+        "Deseja realmente CANCELAR esta Ordem de Serviço?\n\nO status será alterado para 'Cancelada' para manter o histórico e estornar materiais do ledger quando aplicável.",
+      confirmText: 'Sim, cancelar O.S.',
+      variant: 'danger',
+    });
     if (!confirmacao) return;
 
     const anterior = ordens;
@@ -218,7 +223,7 @@ export default function Producao() {
         .eq('id', id);
 
       if (error) {
-        alert(`Erro ao cancelar O.S: ${error.message}`);
+        toast.error(`Erro ao cancelar O.S: ${error.message}`);
         setOrdens(anterior);
         return;
       }
@@ -226,8 +231,9 @@ export default function Producao() {
       if (osAtual && osAtual.status !== 'Cancelada') {
         await estornarMateriaisOS(osAtual);
       }
+      toast.success('Ordem de Serviço cancelada.');
     } catch (err) {
-      alert(`O.S cancelada, mas houve erro ao estornar materiais: ${err.message}`);
+      toast.warning(`O.S cancelada, mas houve erro ao estornar materiais: ${err.message}`);
       fetchOrdens({ silencioso: true });
     }
   };
@@ -247,7 +253,7 @@ export default function Producao() {
         .eq('id', id);
 
       if (error) {
-        alert(`Erro ao atualizar status: ${error.message}`);
+        toast.error(`Erro ao atualizar status: ${error.message}`);
         setOrdens(anterior);
         return;
       }
@@ -262,7 +268,7 @@ export default function Producao() {
         await sincronizarVendaComoEntregue(osAtual.venda_id);
       }
     } catch (err) {
-      alert(`Erro na sincronização: ${err.message}`);
+      toast.error(`Erro na sincronização: ${err.message}`);
       fetchOrdens({ silencioso: true });
     }
   };
@@ -343,39 +349,36 @@ export default function Producao() {
   return (
     <div className="space-y-6 animate-fade-in relative z-0 h-full flex flex-col pb-6 print:hidden">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0">
-        <div>
-          <h2 className="text-2xl font-bold text-[#0F4C81]">Controle de Produção</h2>
-          <p className="text-sm text-slate-500">
-            {viewMode === 'kanban'
-              ? 'Arraste os cards para atualizar o status das Ordens de Serviço.'
-              : 'Histórico completo e detalhado de todas as produções.'}
-          </p>
-        </div>
+        <p className="text-sm text-slate-500">
+          {viewMode === 'kanban'
+            ? 'Arraste os cards para atualizar o status das Ordens de Serviço.'
+            : 'Histórico completo e detalhado de todas as produções.'}
+        </p>
 
         <button
           type="button"
           onClick={abrirNovaOS}
-          className="w-12 h-12 rounded-full bg-[#0F4C81] hover:bg-[#0a3863] text-white flex items-center justify-center shadow-lg transition-all duration-200 hover:scale-105 active:scale-95 group shrink-0"
-          title="Nova O.S"
+          className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
         >
-          <svg className="w-6 h-6 transition-transform duration-300 group-hover:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
           </svg>
+          Nova O.S.
         </button>
       </div>
 
       <div className="flex flex-col lg:flex-row gap-6 shrink-0">
         <div className="flex-1 grid grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#0F4C81]">
-            <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Total de O.S</h3>
+            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Total de O.S</h3>
             <div className="text-2xl font-black text-slate-800">{ordensFiltradas.length}</div>
           </div>
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#3498db]">
-            <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Em Andamento</h3>
+            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Em Andamento</h3>
             <div className="text-2xl font-black text-[#3498db]">{colunasKanban['Em Andamento'].length}</div>
           </div>
           <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 border-l-4 border-l-[#1B9C85]">
-            <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1">Entregues</h3>
+            <h3 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Entregues</h3>
             <div className="text-2xl font-black text-[#1B9C85]">{colunasKanban['Entregue'].length}</div>
           </div>
         </div>
