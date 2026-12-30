@@ -315,7 +315,7 @@ BEGIN
     END IF;
 
     INSERT INTO public.empresas (nome)
-    VALUES (COALESCE(NULLIF(trim(v_nome_empresa), ''), 'EasyFlow Gráfica'))
+    VALUES (COALESCE(NULLIF(trim(v_nome_empresa), ''), 'Minha Empresa'))
     RETURNING id INTO v_empresa_id;
   END IF;
 

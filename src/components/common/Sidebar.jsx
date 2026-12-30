@@ -17,24 +17,30 @@ const menuItems = [
   { id: 'dashboard', label: 'Dashboard', icon: Icons.Dashboard, perm: 'dashboard.ver' },
   ...(AGENDA_ATIVA ? [{ id: 'agenda', label: 'Agenda', icon: CalendarIcon, perm: 'dashboard.ver' }] : []),
   { id: 'financeiro', label: 'Financeiro', icon: Icons.Financeiro, perm: 'financeiro.ver' },
-  ...(PRODUCAO_ATIVA ? [{ id: 'producao', label: 'Produção', icon: Icons.Producao, perm: 'producao.ver' }] : []),
+  ...(PRODUCAO_ATIVA ? [{ id: 'producao', label: 'Produção', icon: Icons.Producao, perm: 'producao.ver', modulo: 'producao' }] : []),
   { id: 'vendas', label: 'Vendas', icon: Icons.Vendas, perm: 'vendas.ver' },
   { id: 'clientes', label: 'Clientes', icon: Icons.RH, perm: 'clientes.ver' },
-  { id: 'estoque', label: 'Estoque', icon: Icons.Estoque, perm: 'estoque.ver' },
+  { id: 'estoque', label: 'Estoque', icon: Icons.Estoque, perm: 'estoque.ver', modulo: 'estoque' },
   { id: 'configuracoes', label: 'Configurações', icon: Icons.Configuracoes, perm: 'configuracoes.empresa' },
 ];
 
 export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLogout }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const { empresa, membro, papel, pode } = usePermissoes();
+  const { empresa, membro, papel, pode, nichoAtual, moduloAtivo } = usePermissoes();
 
   // Estado que controla se a sidebar está expandida ou minimizada (Apenas Desktop)
   const [isMinimized, setIsMinimized] = useState(false);
 
   const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
   const colapsada = isMinimized && !isMobileOpen;
-  const itensPermitidos = menuItems.filter((item) => !item.perm || pode(item.perm));
+  const itensPermitidos = menuItems
+    .filter((item) => (!item.perm || pode(item.perm)) && (!item.modulo || moduloAtivo(item.modulo)))
+    .map((item) =>
+      item.id === 'producao'
+        ? { ...item, label: nichoAtual?.rotulos?.moduloProducao || item.label }
+        : item
+    );
   const infoPapel = obterInfoPapel(papel);
   const nomeExibido = membro?.nome || session?.user?.email || 'Usuário';
 

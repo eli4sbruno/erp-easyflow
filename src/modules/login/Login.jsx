@@ -137,7 +137,7 @@ export default function Login({ onLoginSuccess, isRecoveryMode = false, onRecove
           <h1 className="text-3xl font-black text-white tracking-widest flex justify-center items-center gap-1">
             EASY<span className="text-[#1B9C85]">FLOW</span>
           </h1>
-          <p className="text-blue-100 text-sm mt-2 font-medium">Gestão Inteligente para sua Gráfica</p>
+          <p className="text-blue-100 text-sm mt-2 font-medium">Gestão Inteligente para o seu Negócio</p>
         </div>
 
         {/* Corpo do Card */}

@@ -451,7 +451,7 @@ export default function ModalNovaOS({ isOpen, onClose, onSuccess, dadosIniciais 
                         value={solicitanteNome}
                         onChange={(e) => buscarClientes(e.target.value)}
                         className="w-full px-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F4C81] bg-slate-50 font-medium text-slate-800"
-                        placeholder="Ex: Gráfica Digital Ltda"
+                        placeholder="Ex: Cliente ou Empresa Ltda"
                         disabled={Boolean(dadosIniciais?.venda_id)}
                       />
                       {showSugestoesCliente && clientesSugeridos.length > 0 && (

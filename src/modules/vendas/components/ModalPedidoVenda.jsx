@@ -3,6 +3,7 @@ import ModalNovoCliente from '@/modules/clientes/components/ModalNovoCliente';
 import ModalPagamento from '@/modules/financeiro/components/ModalPagamento';
 import { supabase } from '@/supabaseClient';
 import { toast } from '@/services/feedback';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 // --- Ícones ---
 const CloseIcon = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>;
@@ -81,6 +82,8 @@ const normalizarStatusCheckout = (st) => {
 };
 
 export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSuccess: propOnSuccess, pedidoSelecionado, clienteInicial }) {
+  const { moduloAtivo } = usePermissoes();
+  const permiteM2 = moduloAtivo('calculadora_m2');
   const [etapaAtual, setEtapaAtual] = useState(1);
 
   const [isNovoClienteOpen, setIsNovoClienteOpen] = useState(false);
@@ -730,17 +733,19 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
               <div className="space-y-6 animate-fade-in">
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <h4 className="text-lg font-bold text-slate-800">Itens do Pedido</h4>
-                  <button
-                    type="button"
-                    onClick={() => setUsarMedidasM2((prev) => !prev)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
-                      usarMedidasM2
-                        ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
-                        : 'bg-white text-[#0F4C81] border-slate-200 hover:bg-blue-50'
-                    }`}
-                  >
-                    {usarMedidasM2 ? 'Ocultar cálculo m²' : 'Calcular por m² (L × A)'}
-                  </button>
+                  {(permiteM2 || usarMedidasM2) && (
+                    <button
+                      type="button"
+                      onClick={() => setUsarMedidasM2((prev) => !prev)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                        usarMedidasM2
+                          ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
+                          : 'bg-white text-[#0F4C81] border-slate-200 hover:bg-blue-50'
+                      }`}
+                    >
+                      {usarMedidasM2 ? 'Ocultar cálculo m²' : 'Calcular por m² (L × A)'}
+                    </button>
+                  )}
                 </div>
 
                 <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3 relative">
@@ -882,7 +887,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
                       <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center gap-1"><SearchIcon /> Buscar ou Cadastrar Cliente *</label>
                       <div className="flex gap-2">
                         <div className="relative flex-1">
-                          <input type="text" value={clienteBusca} onChange={(e) => buscarClientes(e.target.value)} className="w-full px-4 py-3 border border-slate-200 rounded-lg focus:outline-none focus:border-[#1B9C85] font-medium text-slate-800" placeholder="Ex: Gráfica Digital Ltda" />
+                          <input type="text" value={clienteBusca} onChange={(e) => buscarClientes(e.target.value)} className="w-full px-4 py-3 border border-slate-200 rounded-lg focus:outline-none focus:border-[#1B9C85] font-medium text-slate-800" placeholder="Ex: Cliente ou Empresa Ltda" />
                           {showSugestoes && clientesSugeridos.length > 0 && (
                             <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
                               {clientesSugeridos.map((c) => (

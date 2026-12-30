@@ -1,6 +1,6 @@
 // Matriz central de papéis e permissões do EasyFlow ERP (espelha a função SQL public.tem_permissao)
 
-export const PERMITIR_AUTO_CADASTRO_EMPRESA = false;
+export const PERMITIR_AUTO_CADASTRO_EMPRESA = true;
 
 export const PAPEIS = [
   {
@@ -164,16 +164,21 @@ export function avaliarPermissao(papel, permissoesExtras, chave) {
   return Boolean(mapaPapel && mapaPapel[chave]);
 }
 
-export function primeiraRotaPermitida(papel, permissoesExtras) {
+export function primeiraRotaPermitida(papel, permissoesExtras, configModulos = null) {
+  const modAtivo = (chave) => !configModulos || configModulos[chave] !== false;
   const candidatas = [
     { rota: '/dashboard', perm: 'dashboard.ver' },
     { rota: '/vendas', perm: 'vendas.ver' },
-    { rota: '/producao', perm: 'producao.ver' },
+    { rota: '/producao', perm: 'producao.ver', modulo: 'producao' },
     { rota: '/financeiro', perm: 'financeiro.ver' },
     { rota: '/clientes', perm: 'clientes.ver' },
-    { rota: '/estoque', perm: 'estoque.ver' },
+    { rota: '/estoque', perm: 'estoque.ver', modulo: 'estoque' },
     { rota: '/configuracoes', perm: 'configuracoes.empresa' },
   ];
-  const achada = candidatas.find((c) => avaliarPermissao(papel, permissoesExtras, c.perm));
+  const achada = candidatas.find(
+    (c) =>
+      (!c.modulo || modAtivo(c.modulo)) &&
+      avaliarPermissao(papel, permissoesExtras, c.perm)
+  );
   return achada ? achada.rota : '/dashboard';
 }

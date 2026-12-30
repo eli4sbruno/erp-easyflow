@@ -1,7 +1,6 @@
-import React, { useState } from 'react';
-import { supabase } from '@/supabaseClient';
+import React from 'react';
 import { PERMITIR_AUTO_CADASTRO_EMPRESA } from '@/services/permissoes';
-import { toast } from '@/services/feedback';
+import OnboardingNicho from '@/modules/login/OnboardingNicho';
 
 export default function TelaAcessoPendente({
   email,
@@ -9,32 +8,17 @@ export default function TelaAcessoPendente({
   onLogout,
   onRecarregar,
 }) {
-  const [nomeEmpresa, setNomeEmpresa] = useState('');
-  const [criando, setCriando] = useState(false);
-
   const isInativo = statusAcesso === 'inativo';
 
-  const handleCriarEmpresa = async (e) => {
-    e.preventDefault();
-    if (!nomeEmpresa.trim() || criando) return;
-
-    setCriando(true);
-    try {
-      const { error } = await supabase.rpc('criar_empresa_inicial', {
-        p_nome_empresa: nomeEmpresa.trim(),
-      });
-      if (error) {
-        toast.error(`Não foi possível criar a empresa: ${error.message}`);
-        return;
-      }
-      toast.success('Empresa criada com sucesso! Bem-vindo ao EasyFlow ERP.');
-      if (onRecarregar) await onRecarregar();
-    } catch (err) {
-      toast.error(`Erro inesperado: ${err.message}`);
-    } finally {
-      setCriando(false);
-    }
-  };
+  if (!isInativo && PERMITIR_AUTO_CADASTRO_EMPRESA) {
+    return (
+      <OnboardingNicho
+        email={email}
+        onLogout={onLogout}
+        onRecarregar={onRecarregar}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen w-full bg-[#F5F7FA] flex items-center justify-center p-6">
@@ -44,11 +28,7 @@ export default function TelaAcessoPendente({
             EASY<span className="text-[#1B9C85]">FLOW</span>
           </h1>
           <p className="text-xs text-blue-100 mt-1 font-medium">
-            {isInativo
-              ? 'Conta desativada na empresa'
-              : PERMITIR_AUTO_CADASTRO_EMPRESA
-                ? 'Configure sua empresa para começar'
-                : 'Acesso aguardando convite'}
+            {isInativo ? 'Conta desativada na empresa' : 'Acesso aguardando convite'}
           </p>
         </div>
 
@@ -65,32 +45,6 @@ export default function TelaAcessoPendente({
                 O e-mail <strong>{email}</strong> está temporariamente inativo. Peça ao administrador da sua empresa para reativar seu acesso.
               </p>
             </div>
-          ) : PERMITIR_AUTO_CADASTRO_EMPRESA ? (
-            <form onSubmit={handleCriarEmpresa} className="space-y-4">
-              <p className="text-sm text-slate-600 text-center">
-                Não encontramos um convite pendente para <strong>{email}</strong>. Se você é o responsável por uma nova gráfica, crie sua empresa abaixo:
-              </p>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 uppercase mb-1.5">
-                  Nome da Empresa *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={nomeEmpresa}
-                  onChange={(e) => setNomeEmpresa(e.target.value)}
-                  placeholder="Ex: Gráfica Rápida Central"
-                  className="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-[#0F4C81]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={criando}
-                className="w-full py-2.5 px-4 bg-[#1B9C85] hover:bg-[#15806c] text-white font-bold rounded-xl shadow-sm transition-colors disabled:opacity-60"
-              >
-                {criando ? 'Criando empresa...' : 'Criar Minha Empresa'}
-              </button>
-            </form>
           ) : (
             <div className="text-center space-y-3">
               <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center">

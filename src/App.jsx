@@ -33,7 +33,7 @@ const PageLoader = () => (
 );
 
 function AreaAutenticada({ session, handleLogout }) {
-  const { statusAcesso, carregandoAcesso, papel, permissoesExtras, recarregarAcesso } = usePermissoes();
+  const { statusAcesso, carregandoAcesso, papel, permissoesExtras, configModulos, moduloAtivo, recarregarAcesso } = usePermissoes();
 
   if (carregandoAcesso) {
     return (
@@ -57,7 +57,7 @@ function AreaAutenticada({ session, handleLogout }) {
     );
   }
 
-  const rotaInicial = primeiraRotaPermitida(papel, permissoesExtras);
+  const rotaInicial = primeiraRotaPermitida(papel, permissoesExtras, configModulos);
 
   return (
     <Suspense fallback={<PageLoader />}>
@@ -84,9 +84,13 @@ function AreaAutenticada({ session, handleLogout }) {
           <Route
             path="/estoque"
             element={
-              <RotaProtegida permissao="estoque.ver">
-                <div className="max-w-7xl mx-auto h-full"><Estoque /></div>
-              </RotaProtegida>
+              moduloAtivo('estoque') ? (
+                <RotaProtegida permissao="estoque.ver">
+                  <div className="max-w-7xl mx-auto h-full"><Estoque /></div>
+                </RotaProtegida>
+              ) : (
+                <Navigate to={rotaInicial} replace />
+              )
             }
           />
           <Route
@@ -100,7 +104,7 @@ function AreaAutenticada({ session, handleLogout }) {
           <Route
             path="/producao"
             element={
-              PRODUCAO_ATIVA ? (
+              PRODUCAO_ATIVA && moduloAtivo('producao') ? (
                 <RotaProtegida permissao="producao.ver">
                   <div className="max-w-7xl mx-auto h-full"><Producao /></div>
                 </RotaProtegida>

@@ -3,6 +3,7 @@ import { supabase } from "@/supabaseClient";
 import { toast } from '@/services/feedback';
 import { usePermissoes } from '@/contexts/PermissaoContext';
 import EquipeTab from '@/modules/configuracoes/components/EquipeTab';
+import { NICHOS, obterNicho, resolverConfigModulos } from '@/services/nichos';
 
 // Ícones para o menu lateral
 const Icons = {
@@ -54,6 +55,8 @@ const formatarTelefone = (value) => {
 export default function Configuracoes({ onLogoUpdate }) {
   const { empresa, pode, recarregarAcesso } = usePermissoes();
   const [abaAtiva, setAbaAtiva] = useState('Geral');
+  const [segmento, setSegmento] = useState(empresa?.segmento || 'outro');
+  const [configModulos, setConfigModulos] = useState(() => resolverConfigModulos(empresa));
 
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -147,6 +150,19 @@ export default function Configuracoes({ onLogoUpdate }) {
     }
   };
 
+  useEffect(() => {
+    if (empresa) {
+      setSegmento(empresa.segmento || 'outro');
+      setConfigModulos(resolverConfigModulos(empresa));
+    }
+  }, [empresa]);
+
+  const handleTrocarSegmento = (novoSeg) => {
+    setSegmento(novoSeg);
+    const info = obterNicho(novoSeg);
+    setConfigModulos({ ...info.modulosPadrao });
+  };
+
   const handleSalvarGeral = async () => {
     if (isSaving) return;
     if (erroCarga) {
@@ -199,12 +215,20 @@ export default function Configuracoes({ onLogoUpdate }) {
           erroSalvar = error;
         }
 
-        if (!erroSalvar && nomeEmpresa.trim()) {
+        if (!erroSalvar) {
+          const payloadEmpresa = {
+            segmento,
+            config_modulos: configModulos,
+            updated_at: new Date().toISOString(),
+          };
+          if (nomeEmpresa.trim()) {
+            payloadEmpresa.nome = nomeEmpresa.trim();
+          }
           await supabase
             .from('empresas')
-            .update({ nome: nomeEmpresa.trim(), updated_at: new Date().toISOString() })
+            .update(payloadEmpresa)
             .eq('id', empresa.id);
-          recarregarAcesso();
+          await recarregarAcesso();
         }
       } else {
         const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
@@ -427,6 +451,71 @@ export default function Configuracoes({ onLogoUpdate }) {
                     </div>
                   </div>
                 </div>
+
+                {/* Segmento do Negócio e Módulos Ativos */}
+                {empresa?.id && (
+                  <div className="pt-6 border-t border-slate-100 space-y-4">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-800">Segmento do Negócio e Módulos Ativos</h4>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Escolha seu nicho para ajustar rótulos e recursos sugeridos, ou ligue/desligue módulos manualmente.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-2">
+                          Segmento / Ramo de Atuação
+                        </label>
+                        <select
+                          value={segmento}
+                          onChange={(e) => handleTrocarSegmento(e.target.value)}
+                          className="w-full px-4 py-3 bg-white border border-slate-200 rounded-xl focus:outline-none focus:border-[#0F4C81] transition-colors text-slate-700 font-medium cursor-pointer"
+                        >
+                          {NICHOS.map((n) => (
+                            <option key={n.id} value={n.id}>
+                              {n.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <p className="text-xs text-slate-500 pb-2">
+                        {obterNicho(segmento).exemplos}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {[
+                        { chave: 'producao', label: 'Produção / Ordens de Serviço', desc: 'Quadro Kanban, prazos e impressão de O.S.' },
+                        { chave: 'estoque', label: 'Controle de Estoque', desc: 'Produtos, insumos, movimentações e gráficos.' },
+                        { chave: 'pdv', label: 'Caixa Rápido (PDV / F12)', desc: 'Atalho de frente de caixa no topo.' },
+                        { chave: 'calculadora_m2', label: 'Calculadora por m² (L × A)', desc: 'Cálculo de área no Pedido de Venda.' },
+                      ].map((mod) => (
+                        <label
+                          key={mod.chave}
+                          className={`p-3.5 rounded-xl border cursor-pointer flex items-start gap-3 transition-colors ${
+                            configModulos[mod.chave]
+                              ? 'border-[#1B9C85] bg-emerald-50/40'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(configModulos[mod.chave])}
+                            onChange={() =>
+                              setConfigModulos((prev) => ({ ...prev, [mod.chave]: !prev[mod.chave] }))
+                            }
+                            className="mt-0.5 w-4 h-4 rounded text-[#1B9C85]"
+                          />
+                          <div>
+                            <p className="text-sm font-bold text-slate-800">{mod.label}</p>
+                            <p className="text-xs text-slate-500">{mod.desc}</p>
+                          </div>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Botão Salvar (Geral) */}

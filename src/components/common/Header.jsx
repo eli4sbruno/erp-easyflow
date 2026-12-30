@@ -27,11 +27,11 @@ export default function Header({ setMobileOpen }) {
   const notifRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
-  const { pode } = usePermissoes();
-  const podePdv = pode('pdv.operar');
+  const { pode, nichoAtual, moduloAtivo } = usePermissoes();
+  const podePdv = pode('pdv.operar') && moduloAtivo('pdv');
   const podeFinanceiro = pode('financeiro.ver');
-  const podeProducao = pode('producao.ver');
-  const podeEstoque = pode('estoque.ver');
+  const podeProducao = pode('producao.ver') && moduloAtivo('producao');
+  const podeEstoque = pode('estoque.ver') && moduloAtivo('estoque');
 
   const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
 
@@ -160,7 +160,7 @@ export default function Header({ setMobileOpen }) {
     dashboard: 'Dashboard Geral',
     agenda: 'Agenda e Entregas',
     financeiro: 'Financeiro',
-    producao: 'Controle de Produção',
+    producao: nichoAtual?.rotulos?.moduloProducaoHeader || 'Controle de Produção',
     vendas: 'Gestão de Vendas',
     clientes: 'Gestão de Clientes',
     estoque: 'Estoque de Materiais',

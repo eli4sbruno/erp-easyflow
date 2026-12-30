@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/supabaseClient';
 import { avaliarPermissao } from '@/services/permissoes';
+import { obterNicho, resolverConfigModulos, MODULOS_PADRAO_FALLBACK } from '@/services/nichos';
 
 const PermissaoContext = createContext({
   session: null,
@@ -8,6 +9,9 @@ const PermissaoContext = createContext({
   membro: null,
   papel: 'admin',
   permissoesExtras: {},
+  nichoAtual: obterNicho('outro'),
+  configModulos: MODULOS_PADRAO_FALLBACK,
+  moduloAtivo: () => true,
   statusAcesso: 'carregando', // 'carregando' | 'autorizado' | 'sem_acesso' | 'inativo' | 'legado'
   migracaoPendente: false,
   carregandoAcesso: true,
@@ -95,6 +99,16 @@ export function PermissaoProvider({ session, children }) {
 
   const papel = membro?.papel || 'admin';
   const permissoesExtras = useMemo(() => membro?.permissoes_extras || {}, [membro]);
+  const nichoAtual = useMemo(() => obterNicho(empresa?.segmento), [empresa?.segmento]);
+  const configModulos = useMemo(() => resolverConfigModulos(empresa), [empresa]);
+
+  const moduloAtivo = useCallback(
+    (chave) => {
+      if (statusAcesso === 'legado') return true;
+      return Boolean(configModulos[chave]);
+    },
+    [statusAcesso, configModulos]
+  );
 
   const pode = useCallback(
     (chave) => {
@@ -112,6 +126,9 @@ export function PermissaoProvider({ session, children }) {
       membro,
       papel,
       permissoesExtras,
+      nichoAtual,
+      configModulos,
+      moduloAtivo,
       statusAcesso,
       migracaoPendente,
       carregandoAcesso: statusAcesso === 'carregando',
@@ -119,7 +136,7 @@ export function PermissaoProvider({ session, children }) {
       pode,
       recarregarAcesso: carregarAcesso,
     }),
-    [session, empresa, membro, papel, permissoesExtras, statusAcesso, migracaoPendente, pode, carregarAcesso]
+    [session, empresa, membro, papel, permissoesExtras, nichoAtual, configModulos, moduloAtivo, statusAcesso, migracaoPendente, pode, carregarAcesso]
   );
 
   return <PermissaoContext.Provider value={valor}>{children}</PermissaoContext.Provider>;
