@@ -101,6 +101,10 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
   const [novoItemQtd, setNovoItemQtd] = useState(1);
   const [novoItemValor, setNovoItemValor] = useState('');
   const [novoItemProdutoId, setNovoItemProdutoId] = useState(null);
+  const [usarMedidasM2, setUsarMedidasM2] = useState(false);
+  const [larguraM, setLarguraM] = useState('');
+  const [alturaM, setAlturaM] = useState('');
+  const [pecasM2, setPecasM2] = useState(1);
 
   // ESTADOS DA O.S EMBUTIDA
   const [gerarOSVinculada, setGerarOSVinculada] = useState(false);
@@ -286,8 +290,25 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     setNovoItemDesc(produto.nome);
     setNovoItemValor(formatarDecimalBR(produto.preco_venda));
     setNovoItemProdutoId(produto.id);
+    const ehM2 = String(produto.unidade_medida || '').trim().toUpperCase() === 'M2';
+    setUsarMedidasM2(ehM2);
+    if (!ehM2) {
+      setLarguraM('');
+      setAlturaM('');
+      setPecasM2(1);
+    }
     setShowSugestoesProduto(false);
     document.getElementById('input-qtd')?.focus();
+  };
+
+  const recalcularQtdM2 = (larg, alt, pcs) => {
+    const l = parseMoedaStrict(larg);
+    const a = parseMoedaStrict(alt);
+    const p = Number(pcs || 1);
+    if (Number.isFinite(l) && l > 0 && Number.isFinite(a) && a > 0 && Number.isFinite(p) && p > 0) {
+      const area = Math.round(l * a * p * 1000) / 1000;
+      setNovoItemQtd(area);
+    }
   };
 
   const adicionarItem = () => {
@@ -297,10 +318,23 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     const qtdNum = Number(novoItemQtd);
     if (!Number.isFinite(qtdNum) || qtdNum <= 0) { toast.warning('Informe uma quantidade maior que zero.'); return; }
 
+    let descricaoFinal = novoItemDesc.trim();
+    if (usarMedidasM2) {
+      const l = parseMoedaStrict(larguraM);
+      const a = parseMoedaStrict(alturaM);
+      const p = Number(pecasM2 || 1);
+      if (Number.isFinite(l) && l > 0 && Number.isFinite(a) && a > 0) {
+        const medidaFmt = `${l.toFixed(2).replace('.', ',')}m × ${a.toFixed(2).replace('.', ',')}m${p > 1 ? ` • ${p} un` : ''}`;
+        if (!descricaoFinal.includes(medidaFmt)) {
+          descricaoFinal = `${descricaoFinal} (${medidaFmt})`;
+        }
+      }
+    }
+
     const carrinhoNovo = [...itensPedido, {
       id: Date.now(),
       produto_id: novoItemProdutoId,
-      descricao: novoItemDesc.trim(),
+      descricao: descricaoFinal,
       qtd: qtdNum,
       precoUnitario: round2(valorTratado),
     }];
@@ -311,6 +345,7 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
     }
 
     setNovoItemDesc(''); setProdutoBusca(''); setNovoItemValor(''); setNovoItemQtd(1); setNovoItemProdutoId(null);
+    setUsarMedidasM2(false); setLarguraM(''); setAlturaM(''); setPecasM2(1);
     setShowSugestoesProduto(false);
     setProdutosSugeridos([]);
   };
@@ -693,38 +728,101 @@ export default function ModalPedidoVenda({ isOpen, onClose: propOnClose, onSucce
             {/* ETAPA 1 */}
             {etapaAtual === 1 && (
               <div className="space-y-6 animate-fade-in">
-                <h4 className="text-lg font-bold text-slate-800 mb-2">Itens do Pedido</h4>
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h4 className="text-lg font-bold text-slate-800">Itens do Pedido</h4>
+                  <button
+                    type="button"
+                    onClick={() => setUsarMedidasM2((prev) => !prev)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                      usarMedidasM2
+                        ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
+                        : 'bg-white text-[#0F4C81] border-slate-200 hover:bg-blue-50'
+                    }`}
+                  >
+                    {usarMedidasM2 ? 'Ocultar cálculo m²' : 'Calcular por m² (L × A)'}
+                  </button>
+                </div>
 
-                <div className="flex flex-col sm:flex-row gap-2 bg-white p-4 rounded-xl border border-slate-200 shadow-sm relative">
-                  <div className="flex-1">
-                    <label className="block text-xs font-medium text-slate-500 mb-1 flex items-center gap-1"><TagIcon /> Buscar Produto/Serviço</label>
-                    <input type="text" value={produtoBusca} onChange={(e) => buscarProdutos(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && adicionarItem()} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" placeholder="Digite para buscar do estoque ou criar novo..." />
+                <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3 relative">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="flex-1">
+                      <label className="block text-xs font-medium text-slate-500 mb-1 flex items-center gap-1"><TagIcon /> Buscar Produto/Serviço</label>
+                      <input type="text" value={produtoBusca} onChange={(e) => buscarProdutos(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && adicionarItem()} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" placeholder="Digite para buscar do estoque ou criar novo..." />
 
-                    {showSugestoesProduto && produtosSugeridos.length > 0 && (
-                      <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
-                        {produtosSugeridos.map((p) => (
-                          <div key={p.id} onClick={() => selecionarProduto(p)} className="px-4 py-2.5 hover:bg-slate-50 cursor-pointer border-b border-slate-50 flex justify-between items-center">
-                            <div>
-                              <div className="font-bold text-slate-800 text-sm">{p.nome}</div>
-                              <div className="text-[10px] text-slate-500 uppercase">Unidade: {p.unidade_medida}</div>
+                      {showSugestoesProduto && produtosSugeridos.length > 0 && (
+                        <div className="absolute top-full left-0 w-full mt-1 bg-white border border-slate-200 rounded-lg shadow-xl z-50 overflow-hidden max-h-60 overflow-y-auto">
+                          {produtosSugeridos.map((p) => (
+                            <div key={p.id} onClick={() => selecionarProduto(p)} className="px-4 py-2.5 hover:bg-slate-50 cursor-pointer border-b border-slate-50 flex justify-between items-center">
+                              <div>
+                                <div className="font-bold text-slate-800 text-sm">{p.nome}</div>
+                                <div className="text-[11px] text-slate-500 uppercase">Unidade: {p.unidade_medida}</div>
+                              </div>
+                              <div className="text-sm font-semibold text-[#1B9C85]">Valor Unit: {formatMoeda(p.preco_venda)}</div>
                             </div>
-                            <div className="text-sm font-semibold text-[#1B9C85]">Valor Unit: {formatMoeda(p.preco_venda)}</div>
-                          </div>
-                        ))}
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    <div className="w-full sm:w-24">
+                      <label className="block text-xs font-medium text-slate-500 mb-1">
+                        {usarMedidasM2 ? 'Área (m²)' : 'Qtd'}
+                      </label>
+                      <input id="input-qtd" type="number" step="any" min="0.01" value={novoItemQtd} onChange={(e) => setNovoItemQtd(e.target.value)} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" />
+                    </div>
+                    <div className="w-full sm:w-32">
+                      <label className="block text-xs font-medium text-slate-500 mb-1">
+                        {usarMedidasM2 ? 'R$ / m²' : 'Vlr. Unitário (R$)'}
+                      </label>
+                      <input type="text" value={novoItemValor} onChange={(e) => setNovoItemValor(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && adicionarItem()} placeholder="0,00" className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" />
+                    </div>
+                    <div className="flex items-end">
+                      <button type="button" onClick={adicionarItem} className="w-full sm:w-auto px-5 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-lg text-sm font-bold transition-colors flex items-center justify-center gap-1 shadow-sm"><PlusIcon /> Add</button>
+                    </div>
+                  </div>
+
+                  {usarMedidasM2 && (
+                    <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-3 bg-blue-50/40 p-3 rounded-lg">
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F4C81] mb-1">Largura (m)</label>
+                        <input
+                          type="text"
+                          value={larguraM}
+                          onChange={(e) => {
+                            setLarguraM(e.target.value);
+                            recalcularQtdM2(e.target.value, alturaM, pecasM2);
+                          }}
+                          placeholder="Ex: 1,20"
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+                        />
                       </div>
-                    )}
-                  </div>
-                  <div className="w-full sm:w-20">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">Qtd</label>
-                    <input id="input-qtd" type="number" min="1" value={novoItemQtd} onChange={(e) => setNovoItemQtd(e.target.value)} className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" />
-                  </div>
-                  <div className="w-full sm:w-32">
-                    <label className="block text-xs font-medium text-slate-500 mb-1">Vlr. Unitário (R$)</label>
-                    <input type="text" value={novoItemValor} onChange={(e) => setNovoItemValor(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && adicionarItem()} placeholder="0,00" className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#1B9C85]" />
-                  </div>
-                  <div className="flex items-end">
-                    <button type="button" onClick={adicionarItem} className="w-full sm:w-auto px-5 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-lg text-sm font-bold transition-colors flex items-center justify-center gap-1 shadow-sm"><PlusIcon /> Add</button>
-                  </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F4C81] mb-1">Altura (m)</label>
+                        <input
+                          type="text"
+                          value={alturaM}
+                          onChange={(e) => {
+                            setAlturaM(e.target.value);
+                            recalcularQtdM2(larguraM, e.target.value, pecasM2);
+                          }}
+                          placeholder="Ex: 0,80"
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[#0F4C81] mb-1">Qtd de Peças</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={pecasM2}
+                          onChange={(e) => {
+                            setPecasM2(e.target.value);
+                            recalcularQtdM2(larguraM, alturaM, e.target.value);
+                          }}
+                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">

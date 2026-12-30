@@ -6,7 +6,9 @@ import ModalHistoricoProduto from "./components/ModalHistoricoProduto";
 import { ReposicaoTab } from "./components/ReposicaoTab";
 import GraficosEstoque from "./components/GraficosEstoque";
 import { HistoricoMovimentacoesTab } from "./components/HistoricoMovimentacoesTab";
+import Paginacao from "@/components/common/Paginacao";
 import { toast, confirmarAcao } from "@/services/feedback";
+import { buscarTodosRegistros } from "@/services/exportUtils";
 
 // Ícones
 const MenuIcon = () => (
@@ -60,6 +62,8 @@ const isCategoriaServico = (cat) => {
 export default function Estoque() {
   const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "movimentacoes" | "graficos"
   const [filtroStatus, setFiltroStatus] = useState("ativos"); // "ativos" | "inativos" | "todos"
+  const [paginaAtual, setPaginaAtual] = useState(1);
+  const [itensPorPagina, setItensPorPagina] = useState(25);
   const [busca, setBusca] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -129,10 +133,12 @@ export default function Estoque() {
     async ({ silencioso = false } = {}) => {
       if (!silencioso) setIsLoading(true);
       try {
-        const { data, error } = await supabase
-          .from("produtos")
-          .select("*")
-          .order("nome", { ascending: true });
+        const { data, error } = await buscarTodosRegistros(() =>
+          supabase
+            .from("produtos")
+            .select("*")
+            .order("nome", { ascending: true })
+        );
 
         if (error) {
           console.error("Erro ao buscar produtos:", error);
@@ -354,6 +360,13 @@ export default function Estoque() {
     );
   });
 
+  const totalPaginas = Math.max(1, Math.ceil(itensFiltrados.length / itensPorPagina));
+  const paginaSegura = Math.min(paginaAtual, totalPaginas);
+  const itensPaginados = itensFiltrados.slice(
+    (paginaSegura - 1) * itensPorPagina,
+    paginaSegura * itensPorPagina
+  );
+
   return (
     <div className="pb-32 animate-fade-in">
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
@@ -516,7 +529,10 @@ export default function Estoque() {
               <input
                 type="text"
                 value={busca}
-                onChange={(e) => setBusca(e.target.value)}
+                onChange={(e) => {
+                  setBusca(e.target.value);
+                  setPaginaAtual(1);
+                }}
                 placeholder="Buscar por nome, código, SKU, EAN, marca ou local..."
                 className="w-full pl-9 pr-4 py-2 border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-[#0F4C81]"
               />
@@ -531,7 +547,10 @@ export default function Estoque() {
                 <button
                   key={st.id}
                   type="button"
-                  onClick={() => setFiltroStatus(st.id)}
+                  onClick={() => {
+                    setFiltroStatus(st.id);
+                    setPaginaAtual(1);
+                  }}
                   className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
                     filtroStatus === st.id
                       ? "bg-white text-[#0F4C81] shadow-sm"
@@ -573,7 +592,7 @@ export default function Estoque() {
                       </td>
                     </tr>
                   ) : (
-                    itensFiltrados.map((item) => {
+                    itensPaginados.map((item) => {
                       const isAtivo = item.ativo !== false;
                       const isBaixo =
                         item.categoria !== "Serviço" &&
@@ -748,6 +767,13 @@ export default function Estoque() {
                 </tbody>
               </table>
             </div>
+            <Paginacao
+              paginaAtual={paginaSegura}
+              totalItens={itensFiltrados.length}
+              itensPorPagina={itensPorPagina}
+              onMudarPagina={setPaginaAtual}
+              onMudarItensPorPagina={setItensPorPagina}
+            />
           </div>
         </div>
       )}

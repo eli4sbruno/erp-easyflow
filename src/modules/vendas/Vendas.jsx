@@ -1,8 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
+import ImprimirOrcamento from "@/modules/vendas/components/ImprimirOrcamento";
+import FiltroPeriodo from "@/components/common/FiltroPeriodo";
+import Paginacao from "@/components/common/Paginacao";
 import { cancelarOrdensVinculadasVenda } from "@/modules/vendas/utils/cancelamentoVendaOS";
 import { toast, confirmarAcao } from "@/services/feedback";
+import { buscarTodosRegistros, exportarParaCsv, dataLocalISO } from "@/services/exportUtils";
 
 // Ícones
 const SearchIcon = () => <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>;
@@ -81,26 +85,35 @@ const getStatusBadgeClasses = (statusEfetivo) => {
 export default function Vendas() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [pedidoSelecionado, setPedidoSelecionado] = useState(null);
+  const [pedidoParaImprimir, setPedidoParaImprimir] = useState(null);
   const [menuAbertoId, setMenuAbertoId] = useState(null);
 
   const [pedidos, setPedidos] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [filtroStatus, setFiltroStatus] = useState('todos'); // 'todos' | 'Orçamento' | 'Em Produção' | 'Entregue'
+  const [dataInicio, setDataInicio] = useState('');
+  const [dataFim, setDataFim] = useState('');
+  const [paginaAtual, setPaginaAtual] = useState(1);
+  const [itensPorPagina, setItensPorPagina] = useState(25);
   const syncTimeoutRef = useRef(null);
 
   const fetchPedidos = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
     try {
       const [{ data, error }, { data: osData, error: erroOs }] = await Promise.all([
-        supabase
-          .from('vendas')
-          .select('*, clientes(nome_razao, telefone)')
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('producao')
-          .select('venda_id, status')
-          .not('venda_id', 'is', null)
+        buscarTodosRegistros(() =>
+          supabase
+            .from('vendas')
+            .select('*, clientes(nome_razao, telefone)')
+            .order('created_at', { ascending: false })
+        ),
+        buscarTodosRegistros(() =>
+          supabase
+            .from('producao')
+            .select('venda_id, status')
+            .not('venda_id', 'is', null)
+        ),
       ]);
 
       if (error) {
@@ -319,7 +332,18 @@ export default function Vendas() {
     setMenuAbertoId(menuAbertoId === id ? null : id);
   };
 
-  const pedidosFiltrados = pedidos.filter((p) => {
+  const pedidosNoPeriodo = pedidos.filter((p) => {
+    const dataPedido = p.data
+      ? String(p.data).slice(0, 10)
+      : p.created_at
+        ? dataLocalISO(new Date(p.created_at))
+        : '';
+    if (dataInicio && (!dataPedido || dataPedido < dataInicio)) return false;
+    if (dataFim && (!dataPedido || dataPedido > dataFim)) return false;
+    return true;
+  });
+
+  const pedidosFiltrados = pedidosNoPeriodo.filter((p) => {
     const stEfetivo = obterStatusEfetivo(p);
     if (filtroStatus === 'Orçamento' && normalizarStatus(stEfetivo) !== 'orçamento' && normalizarStatus(stEfetivo) !== 'orcamento') {
       return false;
@@ -347,15 +371,44 @@ export default function Vendas() {
            descServico.includes(termo);
   });
 
-  const totalEmProducao = pedidos.filter((p) => isStatusEmProducao(obterStatusEfetivo(p))).length;
+  const totalPaginas = Math.max(1, Math.ceil(pedidosFiltrados.length / itensPorPagina));
+  const paginaSegura = Math.min(paginaAtual, totalPaginas);
+  const pedidosPaginados = pedidosFiltrados.slice(
+    (paginaSegura - 1) * itensPorPagina,
+    paginaSegura * itensPorPagina
+  );
 
-  const totalOrcamentosAbertos = pedidos
+  const totalEmProducao = pedidosNoPeriodo.filter((p) => isStatusEmProducao(obterStatusEfetivo(p))).length;
+
+  const totalOrcamentosAbertos = pedidosNoPeriodo
     .filter(p => obterStatusEfetivo(p) === 'Orçamento')
     .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
 
-  const totalVendasConcluidas = pedidos
+  const totalVendasConcluidas = pedidosNoPeriodo
     .filter(p => isStatusEfetivado(obterStatusEfetivo(p)))
     .reduce((acc, curr) => acc + parseValorNumerico(curr.valor_total ?? curr.valor), 0);
+
+  const handleExportarCsv = () => {
+    if (pedidosFiltrados.length === 0) {
+      toast.warning('Não há pedidos filtrados para exportar.');
+      return;
+    }
+    exportarParaCsv({
+      nomeArquivo: `vendas-${dataLocalISO()}.csv`,
+      cabecalhos: ['Ref', 'Data', 'Cliente', 'Resumo dos Itens', 'Desconto', 'Valor Total', 'Condição', 'Status'],
+      linhas: pedidosFiltrados.map((p) => [
+        formatarRefVenda(p),
+        p.data ? new Date(`${String(p.data).slice(0, 10)}T00:00:00`).toLocaleDateString('pt-BR') : '',
+        p.clientes?.nome_razao || p.cliente || 'Sem Nome',
+        p.servico || p.descricao || '',
+        Number(p.desconto || 0).toFixed(2).replace('.', ','),
+        parseValorNumerico(p.valor_total ?? p.valor).toFixed(2).replace('.', ','),
+        p.condicao_pagamento || '',
+        obterStatusEfetivo(p),
+      ]),
+    });
+    toast.success(`CSV exportado (${pedidosFiltrados.length} registros).`);
+  };
 
   return (
     <>
@@ -363,16 +416,25 @@ export default function Vendas() {
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
           <p className="text-sm text-slate-500">Acompanhamento de orçamentos, pedidos e clientes.</p>
 
-          <button
-            type="button"
-            onClick={abrirNovoPedido}
-            className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
-            </svg>
-            Novo Pedido
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportarCsv}
+              className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold shadow-sm transition-colors"
+            >
+              Exportar CSV
+            </button>
+            <button
+              type="button"
+              onClick={abrirNovoPedido}
+              className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2"
+            >
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
+              </svg>
+              Novo Pedido
+            </button>
+          </div>
         </div>
 
         {/* Dashboard de Resumo */}
@@ -395,39 +457,59 @@ export default function Vendas() {
           </div>
         </div>
 
-        <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col md:flex-row gap-4 justify-between items-center">
-          <div className="relative w-full md:w-96">
-            <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-              <SearchIcon />
+        <div className="bg-white p-4 rounded-xl shadow-sm border border-slate-100 space-y-3">
+          <div className="flex flex-col md:flex-row gap-3 justify-between items-center">
+            <div className="relative w-full md:w-96">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                <SearchIcon />
+              </div>
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => {
+                  setSearchTerm(e.target.value);
+                  setPaginaAtual(1);
+                }}
+                placeholder="Buscar por cliente, ref/pedido ou serviço..."
+                className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm"
+              />
             </div>
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar por cliente, ref/pedido ou serviço..."
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-1 focus:border-[#1B9C85] focus:ring-[#1B9C85] text-sm"
-            />
+            <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg w-full md:w-auto">
+              {[
+                { id: 'todos', label: 'Todos' },
+                { id: 'Orçamento', label: 'Orçamentos' },
+                { id: 'Em Produção', label: 'Em Produção' },
+                { id: 'Entregue', label: 'Entregues' },
+              ].map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setFiltroStatus(item.id);
+                    setPaginaAtual(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                    filtroStatus === item.id
+                      ? 'bg-white text-[#0F4C81] shadow-sm'
+                      : 'text-slate-600 hover:text-slate-800'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-lg w-full md:w-auto">
-            {[
-              { id: 'todos', label: 'Todos' },
-              { id: 'Orçamento', label: 'Orçamentos' },
-              { id: 'Em Produção', label: 'Em Produção' },
-              { id: 'Entregue', label: 'Entregues' },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setFiltroStatus(item.id)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
-                  filtroStatus === item.id
-                    ? 'bg-white text-[#0F4C81] shadow-sm'
-                    : 'text-slate-600 hover:text-slate-800'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+
+          <div className="pt-2 border-t border-slate-100">
+            <FiltroPeriodo
+              dataInicio={dataInicio}
+              dataFim={dataFim}
+              onChange={({ inicio, fim }) => {
+                setDataInicio(inicio);
+                setDataFim(fim);
+                setPaginaAtual(1);
+              }}
+            />
           </div>
         </div>
 
@@ -451,7 +533,7 @@ export default function Vendas() {
                 ) : pedidosFiltrados.length === 0 ? (
                   <tr><td colSpan="7" className="px-6 py-8 text-center text-slate-400">Nenhum pedido encontrado.</td></tr>
                 ) : (
-                  pedidosFiltrados.map((pedido, i) => {
+                  pedidosPaginados.map((pedido, i) => {
                     const statusEfetivo = obterStatusEfetivo(pedido);
 
                     return (
@@ -506,16 +588,10 @@ export default function Vendas() {
 
                               <button
                                 type="button"
-                                disabled
-                                className="w-full text-left px-4 py-2 text-sm text-slate-400 flex items-center justify-between gap-2 cursor-not-allowed opacity-75"
-                                title="Geração de PDF do orçamento em desenvolvimento"
+                                onClick={() => { setPedidoParaImprimir(pedido); setMenuAbertoId(null); }}
+                                className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#1B9C85] flex items-center gap-3 transition-colors"
                               >
-                                <span className="flex items-center gap-3">
-                                  <PrintIcon /> Imprimir Orçamento
-                                </span>
-                                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
-                                  Em breve
-                                </span>
+                                <PrintIcon /> Orçamento / PDF
                               </button>
 
                               <div className="h-px bg-slate-100 my-1 mx-3"></div>
@@ -537,6 +613,13 @@ export default function Vendas() {
               </tbody>
             </table>
           </div>
+          <Paginacao
+            paginaAtual={paginaSegura}
+            totalItens={pedidosFiltrados.length}
+            itensPorPagina={itensPorPagina}
+            onMudarPagina={setPaginaAtual}
+            onMudarItensPorPagina={setItensPorPagina}
+          />
         </div>
       </div>
 
@@ -549,6 +632,13 @@ export default function Vendas() {
         onSuccess={handlePedidoSalvo}
         pedidoSelecionado={pedidoSelecionado}
       />
+
+      {pedidoParaImprimir && (
+        <ImprimirOrcamento
+          pedido={pedidoParaImprimir}
+          onClose={() => setPedidoParaImprimir(null)}
+        />
+      )}
     </>
   );
 }

@@ -2,8 +2,10 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { supabase } from "@/supabaseClient";
 import ModalNovaOS from "@/modules/producao/components/ModalNovaOS";
 import ImprimirOS from "@/modules/producao/components/ImprimirOS";
+import FiltroPeriodo from "@/components/common/FiltroPeriodo";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { toast, confirmarAcao } from "@/services/feedback";
+import { buscarTodosRegistros } from "@/services/exportUtils";
 
 const isCategoriaServico = (cat) => {
   const norm = String(cat || "").trim().toLowerCase();
@@ -40,6 +42,8 @@ export default function Producao() {
   const [ordens, setOrdens] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const [dataInicio, setDataInicio] = useState('');
+  const [dataFim, setDataFim] = useState('');
   const [mostrarCanceladasKanban, setMostrarCanceladasKanban] = useState(false);
 
   const [viewMode, setViewMode] = useState('kanban');
@@ -57,10 +61,12 @@ export default function Producao() {
 
   const fetchOrdens = useCallback(async ({ silencioso = false } = {}) => {
     if (!silencioso) setIsLoading(true);
-    const { data, error } = await supabase
-      .from('producao')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const { data, error } = await buscarTodosRegistros(() =>
+      supabase
+        .from('producao')
+        .select('*')
+        .order('created_at', { ascending: false })
+    );
 
     if (error) {
       console.error('Erro ao buscar ordens de serviço:', error);
@@ -311,6 +317,14 @@ export default function Producao() {
   };
 
   const ordensFiltradas = ordens.filter((os) => {
+    const dtOs = os.data_abertura
+      ? String(os.data_abertura).slice(0, 10)
+      : os.created_at
+        ? new Date(os.created_at).toLocaleDateString('en-CA')
+        : '';
+    if (dataInicio && (!dtOs || dtOs < dataInicio)) return false;
+    if (dataFim && (!dtOs || dtOs > dataFim)) return false;
+
     const termo = searchTerm.trim().toLowerCase();
     if (!termo) return true;
     const nomeBusca = (os.solicitante_nome || '').toLowerCase();
@@ -426,6 +440,17 @@ export default function Producao() {
             />
           </div>
         </div>
+      </div>
+
+      <div className="bg-white p-3 rounded-xl shadow-sm border border-slate-100 shrink-0">
+        <FiltroPeriodo
+          dataInicio={dataInicio}
+          dataFim={dataFim}
+          onChange={({ inicio, fim }) => {
+            setDataInicio(inicio);
+            setDataFim(fim);
+          }}
+        />
       </div>
 
       {viewMode === 'kanban' ? (
