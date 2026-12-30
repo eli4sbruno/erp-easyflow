@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '@/supabaseClient';
 import { toast } from '@/services/feedback';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 const formatMoeda = (v) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(Number(v || 0));
@@ -24,6 +25,7 @@ const formatarRefPedido = (pedido) => {
 };
 
 export default function ImprimirOrcamento({ pedido, onClose }) {
+  const { empresa: empresaCtx } = usePermissoes();
   const [empresa, setEmpresa] = useState({});
   const [itens, setItens] = useState([]);
   const [clienteInfo, setClienteInfo] = useState(null);
@@ -42,7 +44,8 @@ export default function ImprimirOrcamento({ pedido, onClose }) {
           .from('configuracoes_empresa')
           .select('nome_empresa, documento, telefone, email_contato, logo_url')
           .limit(1);
-        if (user?.id) queryEmpresa = queryEmpresa.eq('user_id', user.id);
+        if (empresaCtx?.id) queryEmpresa = queryEmpresa.eq('empresa_id', empresaCtx.id);
+        else if (user?.id) queryEmpresa = queryEmpresa.eq('user_id', user.id);
 
         const promessas = [
           queryEmpresa.maybeSingle(),
@@ -80,7 +83,7 @@ export default function ImprimirOrcamento({ pedido, onClose }) {
     return () => {
       ativo = false;
     };
-  }, [pedido]);
+  }, [pedido, empresaCtx?.id]);
 
   useEffect(() => {
     if (!pedido) return;

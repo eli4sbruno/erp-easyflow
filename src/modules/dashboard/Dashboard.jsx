@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from "@/supabaseClient";
+import { usePermissoes } from "@/contexts/PermissaoContext";
 
 // Importação dos Modais para as Ações Rápidas
 import ModalPedidoVenda from "@/modules/vendas/components/ModalPedidoVenda";
@@ -52,6 +53,13 @@ const isStatusCancelado = (status) => {
 
 export default function Dashboard() {
   const navigate = useNavigate();
+  const { pode } = usePermissoes();
+  const podeVerFinanceiro = pode('dashboard.ver_financeiro');
+  const podeVerVendas = pode('vendas.ver');
+  const podeCriarVenda = pode('vendas.criar_editar');
+  const podeLancarCaixa = pode('financeiro.lancar');
+  const podeCriarOS = pode('producao.editar');
+
   const [userName, setUserName] = useState('Usuário');
   const [isLoading, setIsLoading] = useState(true);
   const [erroCarga, setErroCarga] = useState('');
@@ -264,36 +272,38 @@ export default function Dashboard() {
       )}
 
       {/* GRID DE CARDS PRINCIPAIS */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+      <div className={`grid grid-cols-1 md:grid-cols-2 ${podeVerFinanceiro ? 'xl:grid-cols-4' : 'xl:grid-cols-2'} gap-5`}>
 
         {/* Card 1: Faturamento */}
-        <div
-          onClick={() => navigate('/vendas')}
-          className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
-        >
-          <div className="flex items-center gap-3 mb-5 relative z-10">
-            <div className="w-10 h-10 rounded-xl bg-[#0F4C81]/10 text-[#0F4C81] flex items-center justify-center">
-              <SalesIcon />
+        {podeVerFinanceiro && (
+          <div
+            onClick={() => navigate('/vendas')}
+            className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
+          >
+            <div className="flex items-center gap-3 mb-5 relative z-10">
+              <div className="w-10 h-10 rounded-xl bg-[#0F4C81]/10 text-[#0F4C81] flex items-center justify-center">
+                <SalesIcon />
+              </div>
+              <span className="text-slate-700 font-semibold text-[15px]">Faturamento</span>
             </div>
-            <span className="text-slate-700 font-semibold text-[15px]">Faturamento</span>
-          </div>
 
-          <div className="text-2xl font-bold text-slate-800 mb-5 relative z-10">
-            {isLoading ? '...' : formatarMoeda(kpis.vendasMes)}
-          </div>
+            <div className="text-2xl font-bold text-slate-800 mb-5 relative z-10">
+              {isLoading ? '...' : formatarMoeda(kpis.vendasMes)}
+            </div>
 
-          <div className="flex items-center gap-2 relative z-10">
-            <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
-              pctVendas === null || pctVendas >= 0
-                ? 'bg-green-100/80 text-green-700 border-green-200/50'
-                : 'bg-red-100/80 text-red-700 border-red-200/50'
-            }`}>
-              {pctVendas !== null && pctVendas < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
-              {formatarVariacao(pctVendas)}
-            </span>
+            <div className="flex items-center gap-2 relative z-10">
+              <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
+                pctVendas === null || pctVendas >= 0
+                  ? 'bg-green-100/80 text-green-700 border-green-200/50'
+                  : 'bg-red-100/80 text-red-700 border-red-200/50'
+              }`}>
+                {pctVendas !== null && pctVendas < 0 ? <TrendingDownIcon /> : <TrendingUpIcon />}
+                {formatarVariacao(pctVendas)}
+              </span>
+            </div>
+            <MiniChartDecoration />
           </div>
-          <MiniChartDecoration />
-        </div>
+        )}
 
         {/* Card 2: Produção */}
         <div
@@ -318,33 +328,35 @@ export default function Dashboard() {
         </div>
 
         {/* Card 3: Financeiro */}
-        <div
-          onClick={() => navigate('/financeiro')}
-          className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
-        >
-          <div className="flex items-center gap-3 mb-5 relative z-10">
-            <div className="w-10 h-10 rounded-xl bg-[#1B9C85]/10 text-[#1B9C85] flex items-center justify-center">
-              <FinanceIcon />
+        {podeVerFinanceiro && (
+          <div
+            onClick={() => navigate('/financeiro')}
+            className="bg-white rounded-2xl p-6 shadow-sm hover:shadow-md transition-shadow cursor-pointer relative overflow-hidden group border border-slate-100"
+          >
+            <div className="flex items-center gap-3 mb-5 relative z-10">
+              <div className="w-10 h-10 rounded-xl bg-[#1B9C85]/10 text-[#1B9C85] flex items-center justify-center">
+                <FinanceIcon />
+              </div>
+              <span className="text-slate-700 font-semibold text-[15px]">Saldo Líquido Real</span>
             </div>
-            <span className="text-slate-700 font-semibold text-[15px]">Saldo Líquido Real</span>
-          </div>
 
-          <div className={`text-2xl font-bold mb-5 relative z-10 ${kpis.saldoMensal >= 0 ? 'text-slate-800' : 'text-[#E74C3C]'}`}>
-            {isLoading ? '...' : formatarMoeda(kpis.saldoMensal)}
-          </div>
+            <div className={`text-2xl font-bold mb-5 relative z-10 ${kpis.saldoMensal >= 0 ? 'text-slate-800' : 'text-[#E74C3C]'}`}>
+              {isLoading ? '...' : formatarMoeda(kpis.saldoMensal)}
+            </div>
 
-          <div className="flex items-center gap-2 relative z-10">
-            <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
-              (pctSaldo === null ? kpis.saldoMensal >= 0 : pctSaldo >= 0)
-                ? 'bg-green-100/80 text-green-700 border-green-200/50'
-                : 'bg-red-100/80 text-red-700 border-red-200/50'
-            }`}>
-              {(pctSaldo === null ? kpis.saldoMensal < 0 : pctSaldo < 0) ? <TrendingDownIcon /> : <TrendingUpIcon />}
-              {formatarVariacao(pctSaldo)}
-            </span>
+            <div className="flex items-center gap-2 relative z-10">
+              <span className={`flex items-center gap-1 px-2.5 py-0.5 rounded-full font-bold text-[11px] border ${
+                (pctSaldo === null ? kpis.saldoMensal >= 0 : pctSaldo >= 0)
+                  ? 'bg-green-100/80 text-green-700 border-green-200/50'
+                  : 'bg-red-100/80 text-red-700 border-red-200/50'
+              }`}>
+                {(pctSaldo === null ? kpis.saldoMensal < 0 : pctSaldo < 0) ? <TrendingDownIcon /> : <TrendingUpIcon />}
+                {formatarVariacao(pctSaldo)}
+              </span>
+            </div>
+            <MiniChartDecoration />
           </div>
-          <MiniChartDecoration />
-        </div>
+        )}
 
         {/* Card 4: Estoque */}
         <div
@@ -382,91 +394,99 @@ export default function Dashboard() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
 
         {/* Tabela */}
-        <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
-          <div className="flex justify-between items-center mb-5">
-            <h3 className="font-bold text-lg text-slate-800">Vendas e Faturamentos Recentes</h3>
-            <button type="button" onClick={() => navigate('/vendas')} className="text-[13px] font-bold text-[#0F4C81] hover:underline bg-[#0F4C81]/5 px-3 py-1.5 rounded-lg transition-colors">
-              Ver todas
-            </button>
-          </div>
+        {podeVerVendas && (
+          <div className="lg:col-span-2 bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+            <div className="flex justify-between items-center mb-5">
+              <h3 className="font-bold text-lg text-slate-800">Vendas e Faturamentos Recentes</h3>
+              <button type="button" onClick={() => navigate('/vendas')} className="text-[13px] font-bold text-[#0F4C81] hover:underline bg-[#0F4C81]/5 px-3 py-1.5 rounded-lg transition-colors">
+                Ver todas
+              </button>
+            </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-600">
-              <thead>
-                <tr className="border-b border-slate-100">
-                  <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px]">Cliente</th>
-                  <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px]">Serviço / Produto</th>
-                  <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px] text-right">Valor</th>
-                  <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px] text-center">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-50">
-                {isLoading ? (
-                  <tr><td colSpan="4" className="py-6 text-center text-slate-400 text-sm">Carregando...</td></tr>
-                ) : ultimasVendas.length === 0 ? (
-                  <tr><td colSpan="4" className="py-6 text-center text-slate-400 text-sm">Nenhuma movimentação recente registrada.</td></tr>
-                ) : (
-                  ultimasVendas.map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-50/50 transition-colors">
-                      <td className="py-3.5 font-bold text-slate-800 pr-4 text-[13px]">
-                        <div>{v.cliente}</div>
-                        <div className="text-[10px] font-semibold text-slate-400">{v.origem}</div>
-                      </td>
-                      <td className="py-3.5 text-slate-500 truncate max-w-[160px] pr-4 text-[13px]">
-                        {v.servico}
-                      </td>
-                      <td className="py-3.5 text-right font-bold text-slate-800 pr-4 text-[13px]">
-                        {formatarMoeda(v.valor_total)}
-                      </td>
-                      <td className="py-3.5 text-center">
-                        <span className={`px-2.5 py-1 rounded-lg text-[9px] font-bold uppercase tracking-wider ${getStatusColor(v.status)}`}>
-                          {v.status || 'Orçamento'}
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm text-slate-600">
+                <thead>
+                  <tr className="border-b border-slate-100">
+                    <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px]">Cliente</th>
+                    <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px]">Serviço / Produto</th>
+                    <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px] text-right">Valor</th>
+                    <th className="pb-3 font-semibold text-slate-400 uppercase tracking-wider text-[11px] text-center">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {isLoading ? (
+                    <tr><td colSpan="4" className="py-6 text-center text-slate-400 text-sm">Carregando...</td></tr>
+                  ) : ultimasVendas.length === 0 ? (
+                    <tr><td colSpan="4" className="py-6 text-center text-slate-400 text-sm">Nenhuma movimentação recente registrada.</td></tr>
+                  ) : (
+                    ultimasVendas.map((v) => (
+                      <tr key={v.id} className="hover:bg-slate-50/50 transition-colors">
+                        <td className="py-3.5 font-bold text-slate-800 pr-4 text-[13px]">
+                          <div>{v.cliente}</div>
+                          <div className="text-[11px] font-semibold text-slate-500">{v.origem}</div>
+                        </td>
+                        <td className="py-3.5 text-slate-500 truncate max-w-[160px] pr-4 text-[13px]">
+                          {v.servico}
+                        </td>
+                        <td className="py-3.5 text-right font-bold text-slate-800 pr-4 text-[13px]">
+                          {formatarMoeda(v.valor_total)}
+                        </td>
+                        <td className="py-3.5 text-center">
+                          <span className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider ${getStatusColor(v.status)}`}>
+                            {v.status || 'Orçamento'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Atalhos com abertura de Modal */}
-        <div className="bg-[#1B263B] rounded-2xl p-6 shadow-md text-white flex flex-col relative overflow-hidden">
+        <div className={`${podeVerVendas ? '' : 'lg:col-span-3'} bg-[#1B263B] rounded-2xl p-6 shadow-md text-white flex flex-col relative overflow-hidden`}>
           <div className="absolute top-0 right-0 w-48 h-48 bg-[#0F4C81] rounded-full mix-blend-multiply filter blur-3xl opacity-50 translate-x-1/4 -translate-y-1/4 pointer-events-none"></div>
 
           <h3 className="font-bold text-lg text-white mb-6 relative z-10">Ações Rápidas</h3>
 
           <div className="space-y-3 flex-1 relative z-10">
-            <button type="button" onClick={() => setIsModalVendaOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
-              <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
-                <SalesIcon />
-              </div>
-              <div className="text-left">
-                <div className="font-semibold text-sm">Nova Venda</div>
-                <div className="text-[11px] text-slate-300 font-medium">Criar pedido ou orçamento</div>
-              </div>
-            </button>
+            {podeCriarVenda && (
+              <button type="button" onClick={() => setIsModalVendaOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+                <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <SalesIcon />
+                </div>
+                <div className="text-left">
+                  <div className="font-semibold text-sm">Nova Venda</div>
+                  <div className="text-xs text-slate-300 font-medium">Criar pedido ou orçamento</div>
+                </div>
+              </button>
+            )}
 
-            <button type="button" onClick={() => setIsModalPagamentoOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
-              <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
-                <FinanceIcon />
-              </div>
-              <div className="text-left">
-                <div className="font-semibold text-sm">Lançamento de Caixa</div>
-                <div className="text-[11px] text-slate-300 font-medium">Registrar entrada ou despesa</div>
-              </div>
-            </button>
+            {podeLancarCaixa && (
+              <button type="button" onClick={() => setIsModalPagamentoOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+                <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <FinanceIcon />
+                </div>
+                <div className="text-left">
+                  <div className="font-semibold text-sm">Lançamento de Caixa</div>
+                  <div className="text-xs text-slate-300 font-medium">Registrar entrada ou despesa</div>
+                </div>
+              </button>
+            )}
 
-            <button type="button" onClick={() => setIsModalOSOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
-              <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
-                <OSIcon />
-              </div>
-              <div className="text-left">
-                <div className="font-semibold text-sm">Nova O.S</div>
-                <div className="text-[11px] text-slate-300 font-medium">Criar ordem de produção</div>
-              </div>
-            </button>
+            {podeCriarOS && (
+              <button type="button" onClick={() => setIsModalOSOpen(true)} className="w-full bg-white/10 hover:bg-white/20 backdrop-blur-sm border border-white/10 p-4 rounded-xl flex items-center gap-4 transition-all group">
+                <div className="w-10 h-10 rounded-lg bg-white/10 text-white flex items-center justify-center group-hover:scale-105 transition-transform">
+                  <OSIcon />
+                </div>
+                <div className="text-left">
+                  <div className="font-semibold text-sm">Nova O.S</div>
+                  <div className="text-xs text-slate-300 font-medium">Criar ordem de produção</div>
+                </div>
+              </button>
+            )}
           </div>
         </div>
 

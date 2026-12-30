@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from "@/supabaseClient";
 import { toast } from '@/services/feedback';
+import { usePermissoes } from '@/contexts/PermissaoContext';
+import EquipeTab from '@/modules/configuracoes/components/EquipeTab';
 
 // Ícones para o menu lateral
 const Icons = {
   Geral: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"></path><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>,
+  Equipe: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>,
   Financeiro: () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>,
 };
 
@@ -49,6 +52,7 @@ const formatarTelefone = (value) => {
 };
 
 export default function Configuracoes({ onLogoUpdate }) {
+  const { empresa, pode, recarregarAcesso } = usePermissoes();
   const [abaAtiva, setAbaAtiva] = useState('Geral');
 
   const [isLoading, setIsLoading] = useState(true);
@@ -83,11 +87,18 @@ export default function Configuracoes({ onLogoUpdate }) {
       const { data: { user } } = await supabase.auth.getUser();
 
       if (user) {
-        const { data, error } = await supabase
+        let query = supabase
           .from('configuracoes_empresa')
           .select('nome_empresa, documento, inscricao_estadual, telefone, email_contato, moeda, fuso_horario, formato_data, logo_url')
-          .eq('user_id', user.id)
-          .maybeSingle();
+          .limit(1);
+
+        if (empresa?.id) {
+          query = query.eq('empresa_id', empresa.id);
+        } else {
+          query = query.eq('user_id', user.id);
+        }
+
+        const { data, error } = await query.maybeSingle();
 
         if (error) {
           console.error('Erro ao carregar configurações:', error);
@@ -155,6 +166,7 @@ export default function Configuracoes({ onLogoUpdate }) {
 
       const configData = {
         user_id: user.id,
+        ...(empresa?.id ? { empresa_id: empresa.id } : {}),
         nome_empresa: nomeEmpresa,
         documento: documento.replace(/\D/g, ''),
         inscricao_estadual: inscricaoEstadual,
@@ -167,11 +179,41 @@ export default function Configuracoes({ onLogoUpdate }) {
         updated_at: new Date().toISOString()
       };
 
-      const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
+      let erroSalvar = null;
+      if (empresa?.id) {
+        const { data: existente } = await supabase
+          .from('configuracoes_empresa')
+          .select('id')
+          .eq('empresa_id', empresa.id)
+          .limit(1)
+          .maybeSingle();
 
-      if (error) {
-        console.error('Erro ao salvar configurações:', error);
-        toast.error(`Erro do banco de dados: ${error.message || error.details}`);
+        if (existente?.id) {
+          const { error } = await supabase
+            .from('configuracoes_empresa')
+            .update(configData)
+            .eq('id', existente.id);
+          erroSalvar = error;
+        } else {
+          const { error } = await supabase.from('configuracoes_empresa').insert([configData]);
+          erroSalvar = error;
+        }
+
+        if (!erroSalvar && nomeEmpresa.trim()) {
+          await supabase
+            .from('empresas')
+            .update({ nome: nomeEmpresa.trim(), updated_at: new Date().toISOString() })
+            .eq('id', empresa.id);
+          recarregarAcesso();
+        }
+      } else {
+        const { error } = await supabase.from('configuracoes_empresa').upsert(configData, { onConflict: 'user_id' });
+        erroSalvar = error;
+      }
+
+      if (erroSalvar) {
+        console.error('Erro ao salvar configurações:', erroSalvar);
+        toast.error(`Erro do banco de dados: ${erroSalvar.message || erroSalvar.details}`);
       } else {
         setMensagemSucesso(true);
         toast.success('Configurações salvas com sucesso!');
@@ -193,6 +235,9 @@ export default function Configuracoes({ onLogoUpdate }) {
 
   const menuConfig = [
     { id: 'Geral', icon: Icons.Geral, label: 'Geral & Empresa' },
+    ...(pode('configuracoes.equipe')
+      ? [{ id: 'Equipe', icon: Icons.Equipe, label: 'Equipe & Permissões' }]
+      : []),
     { id: 'Financeiro', icon: Icons.Financeiro, label: 'Financeiro & Fiscal' }
   ];
 
@@ -405,6 +450,11 @@ export default function Configuracoes({ onLogoUpdate }) {
               </div>
             </div>
           )}
+
+          {/* ==========================================
+              ABA: EQUIPE & PERMISSÕES
+              ========================================== */}
+          {abaAtiva === 'Equipe' && pode('configuracoes.equipe') && <EquipeTab />}
 
           {/* ==========================================
               ABA: FINANCEIRO & FISCAL

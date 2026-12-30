@@ -6,6 +6,7 @@ import FiltroPeriodo from "@/components/common/FiltroPeriodo";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { toast, confirmarAcao } from "@/services/feedback";
 import { buscarTodosRegistros } from "@/services/exportUtils";
+import { usePermissoes } from "@/contexts/PermissaoContext";
 
 const isCategoriaServico = (cat) => {
   const norm = String(cat || "").trim().toLowerCase();
@@ -39,6 +40,10 @@ const parseMateriais = (raw) => {
 };
 
 export default function Producao() {
+  const { pode } = usePermissoes();
+  const podeEditarOS = pode('producao.editar');
+  const podeCancelarOS = pode('producao.cancelar');
+
   const [ordens, setOrdens] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -308,9 +313,17 @@ export default function Producao() {
   };
 
   const onDragEnd = (result) => {
+    if (!podeEditarOS) {
+      toast.warning('Seu perfil possui apenas visualização de O.S.');
+      return;
+    }
     const { destination, source, draggableId } = result;
     if (!destination) return;
     if (destination.droppableId === source.droppableId && destination.index === source.index) return;
+    if (destination.droppableId === 'Cancelada' && !podeCancelarOS) {
+      toast.warning('Seu perfil não possui permissão para cancelar O.S.');
+      return;
+    }
     if (destination.droppableId !== source.droppableId) {
       atualizarStatus(draggableId, destination.droppableId);
     }
@@ -369,16 +382,18 @@ export default function Producao() {
             : 'Histórico completo e detalhado de todas as produções.'}
         </p>
 
-        <button
-          type="button"
-          onClick={abrirNovaOS}
-          className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
-        >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
-          </svg>
-          Nova O.S.
-        </button>
+        {podeEditarOS && (
+          <button
+            type="button"
+            onClick={abrirNovaOS}
+            className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4" />
+            </svg>
+            Nova O.S.
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col lg:flex-row gap-6 shrink-0">

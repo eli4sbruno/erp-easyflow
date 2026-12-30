@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Icons } from './Icons';
+import { usePermissoes } from '@/contexts/PermissaoContext';
+import { obterInfoPapel } from '@/services/permissoes';
 
 // Ícones Customizados para a Sidebar
 const CalendarIcon = () => <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>;
@@ -12,25 +14,29 @@ const PRODUCAO_ATIVA = true;
 const AGENDA_ATIVA = false;
 
 const menuItems = [
-  { id: 'dashboard', label: 'Dashboard', icon: Icons.Dashboard },
-  ...(AGENDA_ATIVA ? [{ id: 'agenda', label: 'Agenda', icon: CalendarIcon }] : []),
-  { id: 'financeiro', label: 'Financeiro', icon: Icons.Financeiro },
-  ...(PRODUCAO_ATIVA ? [{ id: 'producao', label: 'Produção', icon: Icons.Producao }] : []),
-  { id: 'vendas', label: 'Vendas', icon: Icons.Vendas },
-  { id: 'clientes', label: 'Clientes', icon: Icons.RH },
-  { id: 'estoque', label: 'Estoque', icon: Icons.Estoque },
-  { id: 'configuracoes', label: 'Configurações', icon: Icons.Configuracoes },
+  { id: 'dashboard', label: 'Dashboard', icon: Icons.Dashboard, perm: 'dashboard.ver' },
+  ...(AGENDA_ATIVA ? [{ id: 'agenda', label: 'Agenda', icon: CalendarIcon, perm: 'dashboard.ver' }] : []),
+  { id: 'financeiro', label: 'Financeiro', icon: Icons.Financeiro, perm: 'financeiro.ver' },
+  ...(PRODUCAO_ATIVA ? [{ id: 'producao', label: 'Produção', icon: Icons.Producao, perm: 'producao.ver' }] : []),
+  { id: 'vendas', label: 'Vendas', icon: Icons.Vendas, perm: 'vendas.ver' },
+  { id: 'clientes', label: 'Clientes', icon: Icons.RH, perm: 'clientes.ver' },
+  { id: 'estoque', label: 'Estoque', icon: Icons.Estoque, perm: 'estoque.ver' },
+  { id: 'configuracoes', label: 'Configurações', icon: Icons.Configuracoes, perm: 'configuracoes.empresa' },
 ];
 
 export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLogout }) {
   const navigate = useNavigate();
   const location = useLocation();
+  const { empresa, membro, papel, pode } = usePermissoes();
 
   // Estado que controla se a sidebar está expandida ou minimizada (Apenas Desktop)
   const [isMinimized, setIsMinimized] = useState(false);
 
   const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
   const colapsada = isMinimized && !isMobileOpen;
+  const itensPermitidos = menuItems.filter((item) => !item.perm || pode(item.perm));
+  const infoPapel = obterInfoPapel(papel);
+  const nomeExibido = membro?.nome || session?.user?.email || 'Usuário';
 
   return (
     <>
@@ -63,8 +69,8 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
         </button>
 
         {/* HEADER DA SIDEBAR */}
-        <div className={`h-16 bg-[#0F4C81] text-white flex items-center justify-center font-bold tracking-wider border-b border-[#1B263B] shadow-sm shrink-0 transition-all overflow-hidden ${colapsada ? 'text-sm px-2' : 'text-xl'}`}>
-          {colapsada ? 'ERP' : 'ERP EASYFLOW'}
+        <div className={`h-16 bg-[#0F4C81] text-white flex items-center justify-center font-bold tracking-wider border-b border-[#1B263B] shadow-sm shrink-0 transition-all overflow-hidden ${colapsada ? 'text-sm px-2' : 'text-lg px-4'}`}>
+          <span className="truncate">{colapsada ? 'ERP' : (empresa?.nome || 'ERP EASYFLOW')}</span>
         </div>
 
         {/* NAVEGAÇÃO / LINKS */}
@@ -77,7 +83,7 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
             <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-4 ml-3 whitespace-nowrap">Menu Principal</div>
           )}
 
-          {menuItems.map((item) => (
+          {itensPermitidos.map((item) => (
             <button
               key={item.id}
               onClick={() => {
@@ -121,11 +127,15 @@ export default function Sidebar({ isMobileOpen, setMobileOpen, session, handleLo
             </button>
           ) : (
             // Logout quando expandido
-            <div className="flex flex-col text-left overflow-hidden">
-              <span className="text-sm font-semibold text-white truncate w-32" title={session?.user?.email}>
-                {session?.user?.email || 'Usuário'}
+            <div className="flex flex-col text-left overflow-hidden flex-1">
+              <span className="text-sm font-semibold text-white truncate" title={session?.user?.email}>
+                {nomeExibido}
+              </span>
+              <span className="text-[10px] font-bold uppercase tracking-wider text-[#1B9C85] truncate">
+                {infoPapel.label}
               </span>
               <button
+                type="button"
                 onClick={handleLogout}
                 className="text-xs text-red-400 hover:text-red-300 flex items-center mt-1 transition-colors w-fit"
               >

@@ -7,6 +7,7 @@ import FiltroPeriodo from "@/components/common/FiltroPeriodo";
 import Paginacao from "@/components/common/Paginacao";
 import { toast, confirmarAcao } from '@/services/feedback';
 import { buscarTodosRegistros, exportarParaCsv, dataLocalISO } from '@/services/exportUtils';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 // --- Ícones ---
 const PlusIcon = () => <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path></svg>;
@@ -31,6 +32,13 @@ const isAtrasado = (t, hojeIso) => {
 };
 
 export default function Financeiro() {
+  const { pode } = usePermissoes();
+  const podeLancar = pode('financeiro.lancar');
+  const podeEditar = pode('financeiro.editar');
+  const podeExcluir = pode('financeiro.excluir');
+  const podeDre = pode('financeiro.dre');
+  const podeFechamento = pode('caixa.fechamento');
+
   const [transacoes, setTransacoes] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -293,24 +301,28 @@ export default function Financeiro() {
         <p className="text-sm text-slate-500">Controle de receitas, despesas, pendências, DRE e fluxo de caixa.</p>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMostrarDre((prev) => !prev)}
-            className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border shadow-sm transition-colors ${
-              mostrarDre
-                ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
-                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
-            }`}
-          >
-            {mostrarDre ? 'Ocultar DRE' : 'DRE Simplificado'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsFechamentoOpen(true)}
-            className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-[#0F4C81] border border-slate-200 rounded-xl text-xs font-bold shadow-sm transition-colors"
-          >
-            Fechamento de Caixa
-          </button>
+          {podeDre && (
+            <button
+              type="button"
+              onClick={() => setMostrarDre((prev) => !prev)}
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border shadow-sm transition-colors ${
+                mostrarDre
+                  ? 'bg-[#0F4C81] text-white border-[#0F4C81]'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              {mostrarDre ? 'Ocultar DRE' : 'DRE Simplificado'}
+            </button>
+          )}
+          {podeFechamento && (
+            <button
+              type="button"
+              onClick={() => setIsFechamentoOpen(true)}
+              className="px-3.5 py-2.5 bg-white hover:bg-slate-50 text-[#0F4C81] border border-slate-200 rounded-xl text-xs font-bold shadow-sm transition-colors"
+            >
+              Fechamento de Caixa
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportarCsv}
@@ -318,13 +330,15 @@ export default function Financeiro() {
           >
             Exportar CSV
           </button>
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2"
-          >
-            <PlusIcon /> Novo Lançamento
-          </button>
+          {podeLancar && (
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2"
+            >
+              <PlusIcon /> Novo Lançamento
+            </button>
+          )}
         </div>
       </div>
 
@@ -594,7 +608,7 @@ export default function Financeiro() {
                       </td>
                       <td className="px-6 py-4 text-center">
                         <div className="inline-flex items-center gap-1">
-                          {!isPago && !cancelado && (
+                          {!isPago && !cancelado && podeLancar && (
                             <button
                               type="button"
                               onClick={() => marcarComoPago(t)}
@@ -605,35 +619,41 @@ export default function Financeiro() {
                               <CheckCircleIcon />
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setTransacaoEmEdicao(t)}
-                            aria-label="Editar lançamento"
-                            className="text-slate-500 hover:text-[#0F4C81] hover:bg-blue-50 transition-colors p-1.5 rounded-lg"
-                            title="Editar lançamento"
-                          >
-                            <EditIcon />
-                          </button>
+                          {podeEditar && (
+                            <button
+                              type="button"
+                              onClick={() => setTransacaoEmEdicao(t)}
+                              aria-label="Editar lançamento"
+                              className="text-slate-500 hover:text-[#0F4C81] hover:bg-blue-50 transition-colors p-1.5 rounded-lg"
+                              title="Editar lançamento"
+                            >
+                              <EditIcon />
+                            </button>
+                          )}
                           {t.venda_id && !cancelado ? (
-                            <button
-                              type="button"
-                              onClick={() => cancelarOuApagarTransacao(t)}
-                              aria-label="Cancelar lançamento"
-                              className="text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition-colors p-1.5 rounded-lg"
-                              title="Cancelar lançamento (preserva histórico)"
-                            >
-                              <CancelIcon />
-                            </button>
+                            podeEditar && (
+                              <button
+                                type="button"
+                                onClick={() => cancelarOuApagarTransacao(t)}
+                                aria-label="Cancelar lançamento"
+                                className="text-amber-600 hover:text-amber-800 hover:bg-amber-50 transition-colors p-1.5 rounded-lg"
+                                title="Cancelar lançamento (preserva histórico)"
+                              >
+                                <CancelIcon />
+                              </button>
+                            )
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => cancelarOuApagarTransacao(t)}
-                              aria-label="Excluir lançamento"
-                              className="text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors p-1.5 rounded-lg"
-                              title="Excluir lançamento"
-                            >
-                              <TrashIcon />
-                            </button>
+                            podeExcluir && (
+                              <button
+                                type="button"
+                                onClick={() => cancelarOuApagarTransacao(t)}
+                                aria-label="Excluir lançamento"
+                                className="text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors p-1.5 rounded-lg"
+                                title="Excluir lançamento"
+                              >
+                                <TrashIcon />
+                              </button>
+                            )
                           )}
                         </div>
                       </td>

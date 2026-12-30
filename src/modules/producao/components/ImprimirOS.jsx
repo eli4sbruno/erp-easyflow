@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { supabase } from '@/supabaseClient';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 const formatDataLocal = (valor) => {
   if (!valor) return 'A Combinar';
@@ -25,6 +26,7 @@ const parseMateriais = (raw) => {
 };
 
 export default function ImprimirOS({ os, onClose }) {
+  const { empresa: empresaCtx } = usePermissoes();
   const [empresa, setEmpresa] = useState(null);
   const [prontoParaImprimir, setProntoParaImprimir] = useState(false);
   const disparouRef = useRef(false);
@@ -42,7 +44,8 @@ export default function ImprimirOS({ os, onClose }) {
           .from('configuracoes_empresa')
           .select('nome_empresa, documento, telefone, email_contato, logo_url')
           .limit(1);
-        if (user?.id) query = query.eq('user_id', user.id);
+        if (empresaCtx?.id) query = query.eq('empresa_id', empresaCtx.id);
+        else if (user?.id) query = query.eq('user_id', user.id);
 
         const { data, error } = await query.maybeSingle();
 
@@ -63,7 +66,7 @@ export default function ImprimirOS({ os, onClose }) {
     return () => {
       ativo = false;
     };
-  }, [os]);
+  }, [os, empresaCtx?.id]);
 
   useEffect(() => {
     if (!os || !prontoParaImprimir || disparouRef.current) return;

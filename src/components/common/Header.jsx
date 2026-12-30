@@ -4,6 +4,7 @@ import { supabase } from '@/supabaseClient';
 import { Icons } from './Icons';
 import ModalPDV from '@/modules/vendas/components/ModalPDV';
 import { dataLocalISO } from '@/services/exportUtils';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 const CartIcon = () => (
   <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -26,6 +27,11 @@ export default function Header({ setMobileOpen }) {
   const notifRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
+  const { pode } = usePermissoes();
+  const podePdv = pode('pdv.operar');
+  const podeFinanceiro = pode('financeiro.ver');
+  const podeProducao = pode('producao.ver');
+  const podeEstoque = pode('estoque.ver');
 
   const activeRoute = location.pathname.split('/').filter(Boolean)[0] || 'dashboard';
 
@@ -34,23 +40,29 @@ export default function Header({ setMobileOpen }) {
     try {
       const hoje = dataLocalISO();
       const [resContas, resOS, resProdutos] = await Promise.all([
-        supabase
-          .from('transacoes')
-          .select('id, descricao, valor, data_vencimento, status')
-          .eq('status', 'Pendente')
-          .lte('data_vencimento', hoje)
-          .limit(50),
-        supabase
-          .from('producao')
-          .select('id, solicitante_nome, data_conclusao, status')
-          .in('status', ['Pendente', 'Em Andamento'])
-          .lte('data_conclusao', hoje)
-          .limit(50),
-        supabase
-          .from('produtos')
-          .select('id, nome, categoria, quantidade_atual, estoque_minimo, ativo')
-          .eq('ativo', true)
-          .limit(500),
+        podeFinanceiro
+          ? supabase
+              .from('transacoes')
+              .select('id, descricao, valor, data_vencimento, status')
+              .eq('status', 'Pendente')
+              .lte('data_vencimento', hoje)
+              .limit(50)
+          : Promise.resolve({ data: [] }),
+        podeProducao
+          ? supabase
+              .from('producao')
+              .select('id, solicitante_nome, data_conclusao, status')
+              .in('status', ['Pendente', 'Em Andamento'])
+              .lte('data_conclusao', hoje)
+              .limit(50)
+          : Promise.resolve({ data: [] }),
+        podeEstoque
+          ? supabase
+              .from('produtos')
+              .select('id, nome, categoria, quantidade_atual, estoque_minimo, ativo')
+              .eq('ativo', true)
+              .limit(500)
+          : Promise.resolve({ data: [] }),
       ]);
 
       const lista = [];
@@ -109,7 +121,7 @@ export default function Header({ setMobileOpen }) {
     } finally {
       setCarregandoAlertas(false);
     }
-  }, []);
+  }, [podeFinanceiro, podeProducao, podeEstoque]);
 
   useEffect(() => {
     const timer = setInterval(() => setTime(new Date()), 60000);
@@ -133,6 +145,7 @@ export default function Header({ setMobileOpen }) {
   }, []);
 
   useEffect(() => {
+    if (!podePdv) return;
     const handleGlobalKeyDown = (e) => {
       if (e.key === 'F12' && !showPDV) {
         e.preventDefault();
@@ -141,7 +154,7 @@ export default function Header({ setMobileOpen }) {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [showPDV]);
+  }, [showPDV, podePdv]);
 
   const titulos = {
     dashboard: 'Dashboard Geral',
@@ -172,24 +185,28 @@ export default function Header({ setMobileOpen }) {
         </div>
 
         <div className="flex items-center space-x-3 md:space-x-5">
-          <button
-            type="button"
-            onClick={() => setShowPDV(true)}
-            className="hidden sm:flex items-center gap-2 bg-[#1B9C85] hover:bg-[#15806c] text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm transition-colors active:scale-95"
-            title="Abrir Frente de Caixa (F12)"
-          >
-            <CartIcon /> Caixa Rápido [F12]
-          </button>
+          {podePdv && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowPDV(true)}
+                className="hidden sm:flex items-center gap-2 bg-[#1B9C85] hover:bg-[#15806c] text-white px-4 py-2 rounded-lg text-sm font-bold shadow-sm transition-colors active:scale-95"
+                title="Abrir Frente de Caixa (F12)"
+              >
+                <CartIcon /> Caixa Rápido [F12]
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setShowPDV(true)}
-            aria-label="Abrir Caixa Rápido (PDV)"
-            title="Abrir Frente de Caixa (F12)"
-            className="sm:hidden flex items-center justify-center w-9 h-9 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-lg shadow-sm transition-colors active:scale-95"
-          >
-            <CartIcon />
-          </button>
+              <button
+                type="button"
+                onClick={() => setShowPDV(true)}
+                aria-label="Abrir Caixa Rápido (PDV)"
+                title="Abrir Frente de Caixa (F12)"
+                className="sm:hidden flex items-center justify-center w-9 h-9 bg-[#1B9C85] hover:bg-[#15806c] text-white rounded-lg shadow-sm transition-colors active:scale-95"
+              >
+                <CartIcon />
+              </button>
+            </>
+          )}
 
           {/* Central de Notificações */}
           <div className="relative" ref={notifRef}>
@@ -278,7 +295,7 @@ export default function Header({ setMobileOpen }) {
         </div>
       </header>
 
-      <ModalPDV isOpen={showPDV} onClose={() => setShowPDV(false)} />
+      {podePdv && <ModalPDV isOpen={showPDV} onClose={() => setShowPDV(false)} />}
     </>
   );
 }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/supabaseClient';
+import { usePermissoes } from '@/contexts/PermissaoContext';
 
 const formatMoeda = (v) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(v || 0);
 
@@ -13,6 +14,7 @@ const formatarNumeroRecibo = (dados) => {
 };
 
 export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
+  const { empresa: empresaCtx } = usePermissoes();
   const [empresa, setEmpresa] = useState(null);
   const onCloseRef = useRef(onClose);
 
@@ -41,7 +43,8 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
           .from('configuracoes_empresa')
           .select('nome_empresa, documento, telefone, email_contato, logo_url')
           .limit(1);
-        if (user?.id) query = query.eq('user_id', user.id);
+        if (empresaCtx?.id) query = query.eq('empresa_id', empresaCtx.id);
+        else if (user?.id) query = query.eq('user_id', user.id);
 
         const { data, error } = await query.maybeSingle();
         if (!ativo) return;
@@ -73,7 +76,7 @@ export default function ImprimirReciboPDV({ dadosRecibo, onClose }) {
       if (fallbackTimer) clearTimeout(fallbackTimer);
       window.removeEventListener('afterprint', finalizar);
     };
-  }, [dadosRecibo]);
+  }, [dadosRecibo, empresaCtx?.id]);
 
   if (!dadosRecibo || !empresa) return null;
 

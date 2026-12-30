@@ -9,6 +9,7 @@ import { HistoricoMovimentacoesTab } from "./components/HistoricoMovimentacoesTa
 import Paginacao from "@/components/common/Paginacao";
 import { toast, confirmarAcao } from "@/services/feedback";
 import { buscarTodosRegistros } from "@/services/exportUtils";
+import { usePermissoes } from "@/contexts/PermissaoContext";
 
 // Ícones
 const MenuIcon = () => (
@@ -60,6 +61,10 @@ const isCategoriaServico = (cat) => {
 };
 
 export default function Estoque() {
+  const { pode } = usePermissoes();
+  const podeMovimentar = pode("estoque.movimentar");
+  const podeGerenciar = pode("estoque.gerenciar");
+
   const [abaAtiva, setAbaAtiva] = useState("itens"); // "itens" | "reposicao" | "movimentacoes" | "graficos"
   const [filtroStatus, setFiltroStatus] = useState("ativos"); // "ativos" | "inativos" | "todos"
   const [paginaAtual, setPaginaAtual] = useState(1);
@@ -372,16 +377,18 @@ export default function Estoque() {
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-6">
         <p className="text-sm text-slate-500">Gerencie seus materiais, produtos, movimentações e reposição.</p>
 
-        <button
-          type="button"
-          onClick={abrirCriacao}
-          className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
-        >
-          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
-          </svg>
-          Novo Item
-        </button>
+        {podeGerenciar && (
+          <button
+            type="button"
+            onClick={abrirCriacao}
+            className="px-4 py-2.5 bg-[#0F4C81] hover:bg-[#0a3863] text-white rounded-xl text-sm font-bold shadow-sm transition-all active:scale-95 flex items-center gap-2 shrink-0"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M12 4v16m8-8H4"></path>
+            </svg>
+            Novo Item
+          </button>
+        )}
       </div>
 
       {/* Dashboard de Resumo */}
@@ -705,7 +712,7 @@ export default function Estoque() {
 
                             {menuAbertoId === item.id && (
                               <div className="absolute right-12 top-1/2 -translate-y-1/2 w-44 bg-white rounded-xl shadow-xl border border-slate-100 py-1.5 z-50 animate-fade-in origin-right">
-                                {item.categoria !== "Serviço" && isAtivo && (
+                                {item.categoria !== "Serviço" && isAtivo && podeMovimentar && (
                                   <>
                                     <button
                                       type="button"
@@ -721,16 +728,18 @@ export default function Estoque() {
                                   </>
                                 )}
 
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    abrirEdicao(item);
-                                    setMenuAbertoId(null);
-                                  }}
-                                  className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
-                                >
-                                  <EditIcon /> Editar Item
-                                </button>
+                                {podeGerenciar && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      abrirEdicao(item);
+                                      setMenuAbertoId(null);
+                                    }}
+                                    className="w-full text-left px-4 py-2 text-sm text-slate-600 hover:bg-slate-50 hover:text-[#0F4C81] flex items-center gap-3 transition-colors"
+                                  >
+                                    <EditIcon /> Editar Item
+                                  </button>
+                                )}
 
                                 {item.categoria !== "Serviço" && (
                                   <button
@@ -745,7 +754,7 @@ export default function Estoque() {
                                   </button>
                                 )}
 
-                                {isAtivo && (
+                                {isAtivo && podeGerenciar && (
                                   <>
                                     <div className="h-px bg-slate-100 my-1 mx-3"></div>
                                     <button
